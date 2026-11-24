@@ -1,0 +1,18 @@
+.gitignore
+  h_04353115311dd2 1-8
+AGENTS.md
+  h_04353115311dd2 1-76
+DECISIONS.md
+  h_04353115311dd2 1-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f1a0436a2f490c949214b51ef7e0740846089004",
+  "prompts": {},
+  "humans": {
+    "h_04353115311dd2": {
+      "author": "r-chong <dev.reese.chong@gmail.com>"
+    }
+  }
+}
