@@ -20,29 +20,37 @@ independent.
 - Use Modal environment `muse-glimmer-scratch` only (already set as `MODAL_ENVIRONMENT`).
   Do not create, read or write volumes that belong to other environments,
   except read-only mounts that `protocol.md` names.
-- The experiment owner makes all architecture and scope decisions. Ask for
-  them; do not make them.
+- Nobody is available to answer questions during a run. Make routine
+  implementation choices yourself, record them in `DECISIONS.md`
+  marked **Agent**, and keep going. Experiment inputs, allowed
+  dependencies, budgets and evaluation rules are frozen owner
+  decisions; do not choose or weaken them.
+  If something needs a credential you don't have, find a way that doesn't.
+  Stop only when no way forward remains.
+- You may be started several times on the same brief. Read
+  `DECISIONS.md` and `ENGINEERING_LOG.md` first and continue from there.
+  When the brief's work is finished, or nothing more can be done within
+  the budget, write the reason to `/arm/DONE` and commit it.
 
 ## Allowed dependencies
 
-- TODO owner: pin the verified common Torch version for both arms
+- torch==2.15.0 with CUDA 13.2
 - safetensors==0.8.0
 - numpy==2.3.4
-- tokenizers / transformers AutoTokenizer (tokenization only)
+- tokenizers==0.23.1 and transformers==5.19.0 (AutoTokenizer for serving)
 - transformers Muse model code, read and run only as a test reference; never in the serving path
-- FlashInfer and FlashAttention (kernel libraries)
-- the same published Muse drafter pinned in the protocol for the speculative track
+- flashinfer-python==0.7.1 and flash-attn-4==4.0.0b40 (kernel libraries)
+- the official Muse DFlash drafter pinned in [inputs] for the speculative track
 - Triton, CUDA, plain Python packages, papers, blog posts and the model card
 - modal==1.6.4
 
 ## Forbidden
 
 - transformers model classes/layers in the serving path
-- vLLM
-- SGLang
-- TensorRT-LLM; all three banned engines' source, model files, schedulers, kernels and model configs, including remote backends
+- vLLM and TensorRT-LLM, including their source, model files, schedulers, kernels, configs, documentation and remote backends
+- SGLang, including its source, model files, schedulers, kernels, configs, documentation and remote backends. The only source exception is code already bundled in an exact dependency explicitly exempted for this arm below.
 - HF generate() and HF cache implementations
-- Resin (ekzhang/resin), its source, examples or docs
+- Inference-engine frameworks and their source, examples or documentation
 
 ## Forbidden packages
 
@@ -62,7 +70,7 @@ the arm fails.
 
 ## Budget
 
-`{"usd_total": 200, "usd_per_arm": 90, "wall_hours_per_arm": 6, "clock": "TODO owner: active or elapsed", "optimization_rounds": 3, "parallel_branches": 1}`. Do not exceed it. Record each paid run in `DECISIONS.md`.
+`{"usd_total": 210, "usd_per_arm": 90, "wall_hours_per_arm": 6, "clock": "active", "optimization_rounds": 3, "parallel_branches": 1}`. Do not exceed it. Record each paid run in `DECISIONS.md`.
 The host enforces the session deadline in `ARENA_DEADLINE_UTC`. Do not launch
 work intended to outlive it or bypass the host's cleanup. A `DONE` file is a
 request to stop development, not evidence that the correctness gates passed.
