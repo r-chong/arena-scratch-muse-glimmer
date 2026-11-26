@@ -40,7 +40,6 @@ independent.
 - tokenizers==0.23.1 and transformers==5.19.0 (AutoTokenizer for serving)
 - transformers Muse model code, read and run only as a test reference; never in the serving path
 - flashinfer-python==0.7.1 and flash-attn-4==4.0.0b40 (kernel libraries)
-- the official Muse DFlash drafter pinned in [inputs] for the speculative track
 - Triton, CUDA, plain Python packages, papers, blog posts and the model card
 - modal==1.6.4
 
