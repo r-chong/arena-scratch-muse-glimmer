@@ -1,0 +1,52 @@
+# Done: arm `scratch`, Muse Glimmer 30B BF16 on one H100 80 GB
+
+The brief's work is finished and the budget's three optimization rounds are
+spent. Stopping here rather than continuing.
+
+## What is submitted
+
+A from-scratch streaming inference engine — own model runner, Triton kernels,
+two-pool paged KV cache, continuous-batching scheduler with chunked prefill
+and preemption, DFlash block speculation, and an SSE HTTP server. No inference
+framework; the only compiled dependency is Triton. 2813 lines in
+`museengine/`, plus 1333 lines of measurement harness and 577 of Modal
+harness.
+
+Both scored launch commands are in `SUBMISSION.md` and `README.md`:
+configuration A with `--speculation off`, configuration B with the pinned
+DFlash drafter at 15 speculative tokens. `results/launch-check.json` is the
+output of running both of them, as written, as subprocesses on this commit.
+
+## Why it stops here
+
+* **The brief is complete.** Both configurations serve the grader's contract,
+  pass the teacher-forced BF16 token gate (0.350% and 0.370% mismatch against
+  a 0.5% limit, zero text failures), and have measured performance at both
+  scored rates. Cross-request prefix reuse does not exist in this build, which
+  `DECISIONS.md` and `SUBMISSION.md` record as the protocol's prefix-reuse
+  answer.
+* **The three optimization rounds the budget allows are spent**: prefill
+  ordering plus CUDA-graph decode steps; the prefill-budget sweep; and DFlash
+  speculation with its scheduling policies. The 240 s replay identified where
+  a fourth round would go — configuration B is now first-token bound rather
+  than decode bound, so its remaining headroom is in prefill — and that is
+  recorded as a measured next step rather than taken.
+* **Both paths are close to the hardware.** Decode runs at 81% of H100 HBM
+  bandwidth at batch 1 and 72% at batch 96; prefill reaches 681 TFLOP/s, 69%
+  of dense BF16 peak. Further kernel work has little left to win.
+* Spend is about 18 USD of the 90 USD arm budget and roughly 230 H100 minutes.
+  Wall clock, not money, was the binding constraint throughout.
+
+## What a reader should check first
+
+`SUBMISSION.md` for the launch commands, the DFlash contract and the measured
+numbers; `DECISIONS.md` for why each choice was made and what is not covered;
+`results/README.md` for which measurement is which.
+
+Known limits, all recorded in `DECISIONS.md`: long multi-turn prompts pay time
+to first token under speculation at the high rate, which is inherent to a
+block that costs 16 tokens of compute to emit 4; preempt-and-recompute while a
+sequence holds a drafter slot is reachable in the engine-only configuration
+but was never provoked with speculation on; and the two speculative scheduling
+policies are kept on their reasoning, not on measurements, because the
+differences they make are inside this harness's run-to-run spread.
