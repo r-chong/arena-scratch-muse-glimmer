@@ -33,7 +33,7 @@ PINS = [
 weights = modal.Volume.from_name("muse-weights", create_if_missing=True)
 cache = modal.Volume.from_name("muse-cache", create_if_missing=True)
 
-image = (
+base = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git", "build-essential")
     .pip_install(*PINS)
@@ -45,11 +45,24 @@ image = (
         "TOKENIZERS_PARALLELISM": "false",
         "PYTHONUNBUFFERED": "1",
     })
-    .add_local_dir("/arm/museengine", "/root/museengine")
-    .add_local_dir("/shared/bench/muse_grader", "/root/muse_grader")
-    .add_local_dir("/shared/fixtures", "/root/fixtures")
-    .add_local_dir("/arm/scripts", "/root/scripts")
 )
+# The grader's HFReference passes `device_map`, which transformers routes
+# through accelerate.  Only the reference job ever imports it; it is never in
+# the serving path, so it lives in its own image layer.
+reference_base = base.pip_install("accelerate==1.13.0")
+
+
+def with_sources(built):
+    """Local sources go last so edits do not rebuild the pip layers."""
+    return (built
+            .add_local_dir("/arm/museengine", "/root/museengine")
+            .add_local_dir("/shared/bench/muse_grader", "/root/muse_grader")
+            .add_local_dir("/shared/fixtures", "/root/fixtures")
+            .add_local_dir("/arm/scripts", "/root/scripts"))
+
+
+image = with_sources(base)
+reference_image = with_sources(reference_base)
 
 app = modal.App("muse-engine", image=image)
 VOLUMES = {WEIGHTS_ROOT: weights, CACHE_ROOT: cache}
@@ -116,7 +129,8 @@ def bench(engine_args: list[str] | None = None, workload: str = "mixed",
     return result
 
 
-@app.function(gpu=GPU, volumes=VOLUMES, timeout=7200, memory=131072, cpu=12.0)
+@app.function(gpu=GPU, volumes=VOLUMES, timeout=7200, memory=131072, cpu=12.0,
+              image=reference_image)
 def reference_check(records: list[dict]):
     """Teacher-force served continuations against the pinned HF BF16 reference."""
     import sys

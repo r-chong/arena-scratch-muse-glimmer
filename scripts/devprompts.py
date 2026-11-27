@@ -92,8 +92,21 @@ def _read_parquet_column(path: Path, column: str) -> list[str]:
 
 
 def _render(tokenizer, messages, tools=None) -> list[int]:
-    return tokenizer.apply_chat_template(
-        messages, tools=tools, tokenize=True, add_generation_prompt=True)
+    """Render one conversation the way the host does: template, then tokenize.
+
+    The chat template emits its own begin-of-text marker, so the encode step
+    adds no special tokens -- matching the grader, which sends token IDs.
+    """
+    text = tokenizer.apply_chat_template(
+        messages, tools=tools, tokenize=False, add_generation_prompt=True)
+    if not isinstance(text, str):
+        text = text[0]
+    ids = tokenizer(text, add_special_tokens=False)["input_ids"]
+    if hasattr(ids, "tolist"):
+        ids = ids.tolist()
+    while ids and isinstance(ids[0], (list, tuple)):
+        ids = ids[0]
+    return [int(t) for t in ids]
 
 
 def build(tokenizer, cache_dir: Path, count: int = 48, seed: int = 7) -> list[dict]:
@@ -110,7 +123,6 @@ def build(tokenizer, cache_dir: Path, count: int = 48, seed: int = 7) -> list[di
             "Weng earns $12 an hour for babysitting. Yesterday, she just did 50 minutes "
             "of babysitting. How much did she earn?",
         ]
-    plan = ([("function", 0.60)] * 0 + [])
     quotas = {"function": round(count * 0.60), "chat": round(count * 0.18),
               "math": round(count * 0.12), "long": max(1, round(count * 0.10))}
     requests: list[dict] = []
