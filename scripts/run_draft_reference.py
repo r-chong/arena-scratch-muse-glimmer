@@ -19,8 +19,9 @@ import time
 
 def run(checkpoint: str, drafter: str, records: list[dict]) -> dict:
     import torch
-    from transformers import (AutoConfig, MuseGlimmerForConditionalGeneration,
-                              MuseGlimmerAssistantModel)
+    from transformers import (MuseGlimmerAssistantModel,
+                              MuseGlimmerForConditionalGeneration)
+    from transformers.cache_utils import DFlashCache
 
     device = torch.device("cuda:0")
     started = time.time()
@@ -67,8 +68,18 @@ def run(checkpoint: str, drafter: str, records: list[dict]) -> dict:
                         embeddings.embed_norm = embed_norm
 
                 positions = torch.arange(anchor_position + block, device=device)[None, :]
+                # The queries are the block alone while the keys span the
+                # context as well, so the cache has to be told how many context
+                # states the attention will prepend -- otherwise the mask is
+                # built for 16 keys instead of all of them.
+                cache = DFlashCache(config=config)
+                cache.activate_past_recording()
+                cache.set_previous_accepted_tokens(context.shape[1])
+                mask = torch.ones((1, anchor_position + block), dtype=torch.long,
+                                  device=device)
                 result = assistant(noise_embeds=noise, context_hidden_states=context,
-                                   position_ids=positions, use_cache=False)
+                                   position_ids=positions, attention_mask=mask,
+                                   past_key_values=cache)
                 logits = lm_head(result.last_hidden_state[:, 1:])
                 expected = logits.argmax(dim=-1)[0].tolist()
                 served = [int(t) for t in item["drafted"]]

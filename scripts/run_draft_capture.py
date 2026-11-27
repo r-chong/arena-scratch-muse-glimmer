@@ -54,9 +54,12 @@ async def _run(checkpoint, engine_args, count, seed, max_tokens):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=600)) as session:
         for item in picks:
             harness.engine.spec_trace.clear()
-            payload = {"model": "muse-grading", "prompt_token_ids": item["prompt_token_ids"],
+            payload = {"model": "muse-grading", "prompt": item["prompt_token_ids"],
                        "max_tokens": max_tokens, "stream": True}
             async with session.post(harness.endpoint, json=payload) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"{item['id']}: HTTP {response.status} "
+                                       f"{await response.text()}")
                 async for _line in response.content:
                     pass
             blocks = list(harness.engine.spec_trace)

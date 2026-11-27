@@ -442,3 +442,43 @@ Two consequences, and the second one corrects an earlier reading in this log:
 
 Resolving them properly needs repeats this arm's remaining budget does not
 cover, so the honest record is that they are not distinguishable here.
+
+### 2026-11-27 11:40 UTC — **Agent** — speculation under stress, and a bug it found
+
+`--action stress --args "--spec"` ran the same four checks the engine-only
+build passes, with the drafter active (`results/stress-spec.json`):
+
+* **16384-token prompt**: exact echo, exact usage, TTFT 1.75 s. The drafter
+  ingests only the last 2048 prompt positions, so a maximum-length prompt
+  costs it nothing extra.
+* **3000-token generation**: exactly 3000 tokens, coherent to the end, in
+  8.8 s — 2.9 ms per token against 20 ms unspeculated, because this text is
+  highly predictable: **69.5% of all drafted tokens accepted, 11.4 tokens per
+  verified block**. It also compacts the drafter's context slab several times,
+  which no shorter test reaches.
+* **12 concurrent 8k-token prompts**: no errors, identical outputs, exact
+  echoes.
+* **Small cache** (`--kv-gib 3.0`, 1512 full and 756 sliding pages): all 14
+  requests finished, every page returned to its free list, and admission
+  control held residency at 10 sequences rather than over-committing.
+
+The small-cache run **crashed on the first attempt**, before serving anything:
+
+```
+idx_s[off_s] = self._scratch_slide
+IndexError: index 34 is out of bounds for axis 0 with size 34
+```
+
+The per-step `kv_indices` staging arrays were sized by the pool's page count.
+That is right for real sequences, since each page belongs to one sequence, but
+a CUDA-graph-captured batch also writes one scratch entry per padding row, and
+with a pool smaller than `--max-seqs` the padding is what overflows. It is a
+pre-existing bug, not a speculation bug; speculation only exposed it, because
+its 6.3 GiB reserve shrank the explicit 3 GiB budget to nothing and collapsed
+the sliding pool to 34 pages. Both are fixed: the arrays carry room for a full
+batch of padding, and an explicit `--kv-gib` is no longer reduced again by the
+headroom the fraction path reserves.
+
+It is not reachable in either scored configuration — the pools there hold
+11433 and 3264 pages against 96 seats — but it is exactly the failure that
+turns a tight-memory replay into a server that never starts.
