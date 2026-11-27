@@ -583,3 +583,39 @@ pattern is what rules out a speculation-specific cause:
 The gate was also rerun for the engine-only configuration on this final build,
 because the speculation work restructured the step selection and commit path
 that configuration A shares.
+
+### 2026-11-27 09:30 UTC — **Agent** — why drafting is not throttled under load
+
+The obvious response to the long-prompt TTFT cost is to stop drafting while
+prompts are queued. Working the step arithmetic through says not to, and it is
+worth writing down because it explains the whole shape of the result.
+
+A step's time is the larger of reading the weights and doing the arithmetic.
+From this arm's measured numbers (51.96 GiB at 2535 GiB/s, prefill at
+12838 tok/s):
+
+| step contents | tokens | weight floor | compute | step | bound by |
+| --- | --- | --- | --- | --- | --- |
+| 4.5 blocks, no prefill | 72 | 21.0 ms | 5.6 ms | 21.0 ms | weights |
+| 16 blocks, no prefill | 256 | 21.0 ms | 19.9 ms | 21.0 ms | weights |
+| 4.5 blocks + 512 prefill | 584 | 21.0 ms | 45.5 ms | 45.5 ms | compute |
+| 16 blocks + 512 prefill | 768 | 21.0 ms | 59.8 ms | 59.8 ms | compute |
+
+So verifying up to 16 blocks in a step that carries no prompt chunk is
+**free** — the step has to read all 51.96 GiB either way, and 256 tokens of
+arithmetic still fits under that floor. That is where the 3x to 5x improvement
+in time per output token comes from, and it is why it costs nothing at the low
+rate. Verification only costs time once a step is compute-bound, which is to
+say once it is also carrying a prompt chunk.
+
+Throttling drafting while prefill is pending would therefore give back the long
+category's TTFT and surrender the benefit for however long prefill is active.
+On the high-rate replay, prefill is 263234 tokens, which is 20.5 s of the 60 s
+window, so roughly a third of the time: a third of decode steps would lose
+speculation and go from about 10 ms to about 31 ms per token. Against that,
+the long category is 16 of 282 requests. Trading a third of the TPOT win on
+94% of requests for a 27% TTFT improvement on 6% of them is the wrong way
+round, by about an order of magnitude in the per-request geomean.
+
+Hence: draft freely, and accept the long-prompt TTFT cost. Recorded so the
+choice is not mistaken for an oversight.
