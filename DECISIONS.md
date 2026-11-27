@@ -406,3 +406,39 @@ taking more from the KV pool.
 Also fixed: `KVCache.describe()` under-reported cache size by the number of
 layers sharing a page (a page is shared by every layer in its pool). Reporting
 only; allocation was always sized correctly by `plan_pool_sizes`.
+
+### 2026-11-27 11:10 UTC — **Agent** — how much of this is noise
+
+The high-rate speculation cell was replayed twice with the identical build,
+flags, window and arrival seed. `results/bench60-4.5-spec.json` and
+`results/bench60-4.5-spec-repeat.json`:
+
+| | run 1 | run 2 |
+| --- | --- | --- |
+| r-geomean | 0.465 | 0.419 |
+| inside both targets | 89.4% | 91.8% |
+| output tokens/s | 447.7 | 447.0 |
+| long TTFT p95 | 4255 ms | 3500 ms |
+| accepted fraction | 0.2207 | 0.2215 |
+
+So run-to-run spread on this harness is about **±0.03 in r-geomean and ±10% on
+the long category's tail**, while throughput and acceptance are stable to
+under 1%. Three measurements of the high-rate speculation cell across the
+session read 0.422, 0.406, 0.465 and 0.419.
+
+Two consequences, and the second one corrects an earlier reading in this log:
+
+* The speculation-on versus speculation-off difference (0.679 against
+  0.43 ± 0.03 at the high rate, 0.500 against 0.308 at the low rate) is far
+  outside that spread, so that conclusion holds.
+* The two scheduling-policy comparisons above are **not** resolvable by the
+  single runs they were based on. `--spec-reserve-prefill` measured 0.422
+  without and 0.406 with, and oldest-draft-first measured 0.406 before and
+  0.465 after; both differences are inside the noise. Both stay on, but on
+  their reasoning rather than on those numbers: one bounds a regime the
+  development workload does not reach, the other stops a capacity limit from
+  starving the same sequences every round. Neither is claimed as a measured
+  win.
+
+Resolving them properly needs repeats this arm's remaining budget does not
+cover, so the honest record is that they are not distinguishable here.

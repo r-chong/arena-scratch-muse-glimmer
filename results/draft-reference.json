@@ -1,0 +1,27 @@
+{
+  "capture": {
+    "count": 8,
+    "engine_args": [
+      "--drafter",
+      "/weights/c676cce91658f9568aaf264a416211e2782735b7"
+    ],
+    "speculation": {
+      "rounds": 0,
+      "drafted": 0,
+      "accepted": 0,
+      "blocks": 0,
+      "slot_misses": 0
+    },
+    "total_blocks": 0
+  },
+  "reference": {
+    "load_seconds": 60.0,
+    "blocks": 0,
+    "draft_tokens": 0,
+    "identical_tokens": 0,
+    "identical_fraction": null,
+    "exact_blocks": 0,
+    "mean_first_divergence": null,
+    "rows": []
+  }
+}

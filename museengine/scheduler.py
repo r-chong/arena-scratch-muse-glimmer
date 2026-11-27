@@ -138,10 +138,14 @@ class Engine:
         self._host_ints = torch.empty(size, dtype=torch.int32, pin_memory=True)
         self._dev_ints = torch.empty(size, dtype=torch.int32, device=device)
         self._host_np = self._host_ints.numpy()
-        self._idx_f_host = torch.empty(self.cache.alloc_full.total, dtype=torch.int32,
-                                       pin_memory=True)
-        self._idx_s_host = torch.empty(self.cache.alloc_slide.total, dtype=torch.int32,
-                                       pin_memory=True)
+        # A step writes one index entry per page its sequences hold, which is
+        # bounded by the pool, plus one scratch entry per padding row in a
+        # graph-captured batch.  With a small pool the padding is what
+        # overflows, so the staging arrays carry room for a full batch of it.
+        self._idx_f_host = torch.empty(self.cache.alloc_full.total + seats + 1,
+                                       dtype=torch.int32, pin_memory=True)
+        self._idx_s_host = torch.empty(self.cache.alloc_slide.total + seats + 1,
+                                       dtype=torch.int32, pin_memory=True)
         self._idx_f_dev = torch.empty_like(self._idx_f_host, device=device)
         self._idx_s_dev = torch.empty_like(self._idx_s_host, device=device)
         self._idx_f_np, self._idx_s_np = self._idx_f_host.numpy(), self._idx_s_host.numpy()

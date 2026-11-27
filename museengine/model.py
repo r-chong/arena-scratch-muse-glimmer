@@ -158,7 +158,12 @@ class MuseModel:
         # drafter's weights and context cache when speculation is on, and the
         # allocator slack a long-running server needs.
         reserve = int(self.reserve_gib * 2 ** 30)
-        budget = int(kv_gib * 2 ** 30) if kv_gib is not None else int(free * kv_fraction)
+        if kv_gib is not None:
+            # An explicit budget has already decided how much to spend, so it
+            # is not reduced again by the headroom the fraction path needs.
+            budget, reserve = int(kv_gib * 2 ** 30), 0
+        else:
+            budget = int(free * kv_fraction)
         pages_full, pages_slide = plan_pool_sizes(
             budget, self.page_size, len(cfg.full_layers), len(cfg.sliding_layers),
             cfg.num_key_value_heads, cfg.head_dim, cfg.sliding_window,

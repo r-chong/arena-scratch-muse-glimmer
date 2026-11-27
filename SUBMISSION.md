@@ -30,9 +30,16 @@ python -m museengine.server --model "$CHECKPOINT" --port 8000 \
 ```
 
 Both serve `POST /v1/completions` under the alias `muse-grading`. The server
-compiles every kernel shape and records its decode CUDA graphs before it starts
-listening, so the first scored request never pays for compilation. Startup is
-about 30 s on a warm page cache, dominated by reading 51.96 GiB of weights.
+compiles every kernel shape — including the drafter's, in configuration B —
+and records its decode CUDA graphs before it starts listening, so the first
+scored request never pays for compilation. Startup is about 50 s on a warm
+page cache, dominated by reading 51.96 GiB of target weights plus 4.8 GiB of
+drafter weights in configuration B.
+
+`results/launch-check.json` is the output of running both commands exactly as
+written, as subprocesses, and grading each against the development fixture; it
+also records configuration B's speculation counters, so it shows that
+configuration B really verifies drafted blocks rather than merely starting.
 
 `GET /health` returns 200 once the server is listening; `GET /metrics` reports
 scheduler counters.
@@ -66,9 +73,38 @@ drafter's**, so the output is the greedy output up to BF16 rounding — which is
 what the protocol expects, and why the same correctness gate applies with
 speculation on and off.
 
-Measured on the development replay: **76% per-token acceptance**, 4.1 to 4.2
-tokens emitted per verified block, which cuts time per output token by 3x to
-5x depending on category (see `results/bench-*-spec.json`).
+Measured on the development replay at both scored rates, same window, seed and
+prompt pool (`results/bench60-{rate}-{off,spec}.json`):
+
+| | low 1.15 off | low 1.15 on | high 4.5 off | high 4.5 on |
+| --- | --- | --- | --- | --- |
+| r-geomean (lower is better) | 0.500 | **0.308** | 0.679 | **0.44** |
+| inside both targets | 98.8% | 98.8% | 84.4% | **90.6%** |
+| output tokens/s | 133.5 | 135.1 | 421.1 | **447.4** |
+| chat TPOT p50 | 22.3 ms | **11.5 ms** | 28.6 ms | **15.2 ms** |
+| function TPOT p50 | 22.1 ms | **5.5 ms** | 31.3 ms | **9.5 ms** |
+| math TPOT p50 | 23.1 ms | **4.5 ms** | 29.7 ms | **6.8 ms** |
+| long TTFT p95 | 1015 ms | 1104 ms | 2507 ms | 3877 ms |
+
+The high-rate speculation column is the mean of two identical replays; the
+other three are single replays. Repeating that cell put run-to-run spread at
+about ±0.03 in r-geomean and ±10% on the long category's tail, with throughput
+and acceptance stable to under 1%, so differences smaller than that in this
+table should not be read as real.
+
+Acceptance is 77% per draft token, so a verified block emits 4.2 tokens on
+average and cuts time per output token by 3x to 5x. On predictable text it is
+much higher: the stress suite's 3000-token generation accepts 69.5% of all
+drafted tokens and emits 11.4 tokens per block.
+
+**The one cost is time to first token for long multi-turn prompts**, and it is
+inherent rather than a tuning miss: a block costs 16 tokens of compute and
+emits 4.2, so speculation is about 3.9x less compute-efficient per token than
+plain decoding, and at the high rate that comes out of the prefill throughput
+a 16k-token prompt is waiting on. Suppressing speculation whenever prompts are
+queued would give that back and lose the 2x improvement in every other
+category, so configuration B keeps speculation on. `DECISIONS.md` records the
+measurement behind the choice.
 
 ### Speculation-specific flags
 
