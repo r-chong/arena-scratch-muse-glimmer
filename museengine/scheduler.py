@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
+from .attention import plan_blocks
 from .model import StepInput
 
 
@@ -81,19 +82,33 @@ class Engine:
 
         device = model.device
         width = max_batch_tokens
-        self._dev_ints = torch.empty(5 * width + 8, dtype=torch.int32, device=device)
-        self._host_ints = torch.empty(5 * width + 8, dtype=torch.int32, pin_memory=True)
-        self._host_np = self._host_ints.numpy()
-        self._plan_host = {
-            name: torch.empty(size, dtype=torch.int32, pin_memory=True)
-            for name, size in (("qo", max_seqs + 1), ("kvp_f", max_seqs + 1),
-                               ("kvp_s", max_seqs + 1), ("last_f", max_seqs),
-                               ("last_s", max_seqs))
+        seats = max_seqs
+        # One pinned staging block, one host->device copy per step.  Offsets:
+        # tokens | positions | slots_full | slots_slide | logit rows |
+        # block->seq | block->token offset | qo_indptr | page bases | kv lens.
+        self._W = width
+        self._layout = {
+            "tokens": (0, width), "positions": (width, width),
+            "slots_f": (2 * width, width), "slots_s": (3 * width, width),
+            "rows": (4 * width, width), "blk_seq": (5 * width, width),
+            "blk_t0": (6 * width, width),
+            "qo": (7 * width, seats + 1),
+            "base_f": (7 * width + seats + 1, seats + 1),
+            "len_f": (7 * width + 2 * seats + 2, seats),
+            "base_s": (7 * width + 3 * seats + 2, seats + 1),
+            "len_s": (7 * width + 4 * seats + 3, seats),
         }
-        self._plan_np = {name: tensor.numpy() for name, tensor in self._plan_host.items()}
-        self._idx_f = torch.empty(self.cache.alloc_full.total, dtype=torch.int32, pin_memory=True)
-        self._idx_s = torch.empty(self.cache.alloc_slide.total, dtype=torch.int32, pin_memory=True)
-        self._idx_f_np, self._idx_s_np = self._idx_f.numpy(), self._idx_s.numpy()
+        size = 7 * width + 5 * seats + 4
+        self._host_ints = torch.empty(size, dtype=torch.int32, pin_memory=True)
+        self._dev_ints = torch.empty(size, dtype=torch.int32, device=device)
+        self._host_np = self._host_ints.numpy()
+        self._idx_f_host = torch.empty(self.cache.alloc_full.total, dtype=torch.int32,
+                                       pin_memory=True)
+        self._idx_s_host = torch.empty(self.cache.alloc_slide.total, dtype=torch.int32,
+                                       pin_memory=True)
+        self._idx_f_dev = torch.empty_like(self._idx_f_host, device=device)
+        self._idx_s_dev = torch.empty_like(self._idx_s_host, device=device)
+        self._idx_f_np, self._idx_s_np = self._idx_f_host.numpy(), self._idx_s_host.numpy()
         self._out_host = torch.empty(max(max_seqs, width), dtype=torch.int64, pin_memory=True)
 
     # ---------------------------------------------------------------- submit #
@@ -221,30 +236,40 @@ class Engine:
             return None, []
         return self._encode(kept), kept
 
+    def _view(self, name: str, count: int):
+        offset, capacity = self._layout[name]
+        if count > capacity:
+            raise AssertionError(f"{name} needs {count} slots, capacity {capacity}")
+        return self._host_np[offset:offset + count]
+
+    def _dev(self, name: str, count: int):
+        offset, _capacity = self._layout[name]
+        return self._dev_ints[offset:offset + count]
+
     def _encode(self, members: list[tuple[Sequence, int]]):
         page = self.page_size
         total = sum(take for _, take in members)
-        width = self.max_batch_tokens
-        host = self._host_np
-        tokens = host[0:total]
-        positions = host[width:width + total]
-        slots_f = host[2 * width:2 * width + total]
-        slots_s = host[3 * width:3 * width + total]
-        rows_view = host[4 * width:5 * width]
+        batch = len(members)
+        decode_only = all(take == 1 for _, take in members)
+        block_t = 1 if decode_only else self.model.prefill_block_t
 
-        qo = self._plan_np["qo"]
-        kvp_f, kvp_s = self._plan_np["kvp_f"], self._plan_np["kvp_s"]
-        last_f, last_s = self._plan_np["last_f"], self._plan_np["last_s"]
+        tokens = self._view("tokens", total)
+        positions = self._view("positions", total)
+        slots_f = self._view("slots_f", total)
+        slots_s = self._view("slots_s", total)
+        rows = self._view("rows", batch)
+        qo = self._view("qo", batch + 1)
+        base_f = self._view("base_f", batch + 1)
+        base_s = self._view("base_s", batch + 1)
+        len_f = self._view("len_f", batch)
+        len_s = self._view("len_s", batch)
         idx_f, idx_s = self._idx_f_np, self._idx_s_np
 
-        cursor = off_f = off_s = 0
-        n_rows = 0
-        decode_only = True
+        cursor = off_f = off_s = n_rows = 0
+        q_lens = np.empty(batch, dtype=np.int64)
         for order, (seq, take) in enumerate(members):
             start = seq.n_computed
             end = start + take
-            if take != 1:
-                decode_only = False
             pos = np.arange(start, end, dtype=np.int64)
             tokens[cursor:cursor + take] = seq.tokens[start:end]
             positions[cursor:cursor + take] = pos
@@ -256,48 +281,53 @@ class Engine:
                 slide_pages[blocks - seq.slide_base_block] * page + pos % page)
 
             qo[order] = cursor
+            q_lens[order] = take
             n_full = self._needed_full_pages(end)
             idx_f[off_f:off_f + n_full] = full_pages[:n_full]
-            kvp_f[order] = off_f
+            base_f[order] = off_f
             off_f += n_full
-            last_f[order] = end - (n_full - 1) * page
+            len_f[order] = end
 
             n_slide = n_full - seq.slide_base_block
             idx_s[off_s:off_s + n_slide] = slide_pages[:n_slide]
-            kvp_s[order] = off_s
+            base_s[order] = off_s
             off_s += n_slide
-            last_s[order] = end - seq.slide_base_block * page - (n_slide - 1) * page
+            len_s[order] = end - seq.slide_base_block * page
 
             if end == len(seq.tokens):
-                rows_view[n_rows] = cursor + take - 1
+                rows[n_rows] = cursor + take - 1
                 n_rows += 1
             seq.scheduled = take
             cursor += take
-        batch = len(members)
         qo[batch] = cursor
-        kvp_f[batch] = off_f
-        kvp_s[batch] = off_s
+        base_f[batch] = off_f
+        base_s[batch] = off_s
 
-        # One host->device copy covers everything the kernels read directly.
+        blk_seq, blk_t0 = plan_blocks(q_lens, block_t)
+        n_blocks = blk_seq.size
+        self._view("blk_seq", n_blocks)[:] = blk_seq
+        self._view("blk_t0", n_blocks)[:] = blk_t0
+
         self._dev_ints.copy_(self._host_ints, non_blocking=True)
-        dev = self._dev_ints
-        token_ids = dev[0:total]
-        dev_positions = dev[width:width + total]
-        dev_slots_f = dev[2 * width:2 * width + total]
-        dev_slots_s = dev[3 * width:3 * width + total]
-        dev_rows = dev[4 * width:4 * width + n_rows]
+        self._idx_f_dev[:off_f].copy_(self._idx_f_host[:off_f], non_blocking=True)
+        self._idx_s_dev[:off_s].copy_(self._idx_s_host[:off_s], non_blocking=True)
 
         return StepInput(
-            n_tokens=total, n_seqs=batch,
-            token_ids=token_ids, positions=dev_positions,
-            slots_full=dev_slots_f, slots_slide=dev_slots_s, logits_rows=dev_rows,
-            qo_indptr=self._plan_host["qo"][:batch + 1],
-            kv_indptr_full=self._plan_host["kvp_f"][:batch + 1],
-            kv_indices_full=self._idx_f[:off_f],
-            kv_last_full=self._plan_host["last_f"][:batch],
-            kv_indptr_slide=self._plan_host["kvp_s"][:batch + 1],
-            kv_indices_slide=self._idx_s[:off_s],
-            kv_last_slide=self._plan_host["last_s"][:batch],
+            n_tokens=total, n_seqs=batch, n_blocks=n_blocks, block_t=block_t,
+            token_ids=self._dev("tokens", total),
+            positions=self._dev("positions", total),
+            slots_full=self._dev("slots_f", total),
+            slots_slide=self._dev("slots_s", total),
+            logits_rows=self._dev("rows", n_rows),
+            blk_seq=self._dev("blk_seq", n_blocks),
+            blk_t0=self._dev("blk_t0", n_blocks),
+            qo_indptr=self._dev("qo", batch + 1),
+            page_base_full=self._dev("base_f", batch + 1),
+            kv_len_full=self._dev("len_f", batch),
+            kv_indices_full=self._idx_f_dev[:off_f],
+            page_base_slide=self._dev("base_s", batch + 1),
+            kv_len_slide=self._dev("len_s", batch),
+            kv_indices_slide=self._idx_s_dev[:off_s],
             decode_only=decode_only,
         )
 

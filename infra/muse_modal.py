@@ -64,10 +64,10 @@ def environment_report():
     import torch
 
     report = {
-        "torch": torch.__version__,
-        "cuda": torch.version.cuda,
-        "gpu": torch.cuda.get_device_name(0),
-        "capability": torch.cuda.get_device_capability(0),
+        "torch": str(torch.__version__),
+        "cuda": str(torch.version.cuda),
+        "gpu": str(torch.cuda.get_device_name(0)),
+        "capability": ".".join(str(v) for v in torch.cuda.get_device_capability(0)),
         "total_gib": round(torch.cuda.mem_get_info(0)[1] / 2 ** 30, 2),
     }
     for name in ("flashinfer-python", "transformers", "tokenizers", "safetensors",
@@ -83,8 +83,9 @@ def environment_report():
         report["nvcc"] = f"missing: {exc}"
     import flashinfer
 
-    report["flashinfer_file"] = flashinfer.__file__
-    return report
+    report["flashinfer_file"] = str(flashinfer.__file__)
+    return {k: (v if isinstance(v, (str, int, float, type(None))) else str(v))
+            for k, v in report.items()}
 
 
 @app.function(gpu=GPU, volumes=VOLUMES, timeout=5400, memory=131072, cpu=12.0)

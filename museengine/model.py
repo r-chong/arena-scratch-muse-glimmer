@@ -18,39 +18,40 @@ from dataclasses import dataclass
 import torch
 
 from . import kernels
+from .attention import paged_attention
 from .kvcache import KVCache, plan_pool_sizes
 from .weights import load_model
 
 
 @dataclass
 class StepInput:
-    """One scheduler step: a ragged batch of query tokens.
-
-    Planning tensors stay on the host because FlashInfer's ``plan`` reads them
-    there; feeding it device tensors would make every step wait on the GPU.
-    """
+    """One scheduler step: a ragged batch of query tokens, all on the device."""
 
     n_tokens: int
     n_seqs: int
-    token_ids: torch.Tensor       # int32 [n_tokens], device
-    positions: torch.Tensor       # int32 [n_tokens], device
-    slots_full: torch.Tensor      # int32 [n_tokens], device
-    slots_slide: torch.Tensor     # int32 [n_tokens], device
-    logits_rows: torch.Tensor     # int32 [n_rows], device
-    qo_indptr: torch.Tensor       # int32 [n_seqs + 1], host
-    kv_indptr_full: torch.Tensor
+    n_blocks: int
+    block_t: int
+    token_ids: torch.Tensor       # int32 [n_tokens]
+    positions: torch.Tensor       # int32 [n_tokens]
+    slots_full: torch.Tensor      # int32 [n_tokens]
+    slots_slide: torch.Tensor     # int32 [n_tokens]
+    logits_rows: torch.Tensor     # int32 [n_rows]
+    blk_seq: torch.Tensor         # int32 [n_blocks]
+    blk_t0: torch.Tensor          # int32 [n_blocks]
+    qo_indptr: torch.Tensor       # int32 [n_seqs + 1]
+    page_base_full: torch.Tensor  # int32 [n_seqs + 1]
+    kv_len_full: torch.Tensor     # int32 [n_seqs]
     kv_indices_full: torch.Tensor
-    kv_last_full: torch.Tensor
-    kv_indptr_slide: torch.Tensor
+    page_base_slide: torch.Tensor
+    kv_len_slide: torch.Tensor
     kv_indices_slide: torch.Tensor
-    kv_last_slide: torch.Tensor
     decode_only: bool
 
 
 class MuseModel:
     def __init__(self, checkpoint, device="cuda:0", *, page_size=64,
                  max_batch_tokens=2048, max_seqs=128, kv_fraction=0.90,
-                 kv_gib=None, workspace_mb=192, max_logit_rows=None,
+                 kv_gib=None, block_n=128, prefill_block_t=4, max_logit_rows=None,
                  max_total_len=32768, log=print):
         self.device = torch.device(device)
         torch.set_grad_enabled(False)
@@ -76,12 +77,12 @@ class MuseModel:
         self.max_seqs = max_seqs
         self.max_logit_rows = max_logit_rows or max_seqs
         self.sm_scale = float(cfg.head_dim) ** -0.5
-        self.window_left = cfg.sliding_window - 1
+        self.block_n = block_n
+        self.prefill_block_t = prefill_block_t
 
         self._build_rope_tables(max_total_len)
         self._build_buffers()
-        self._build_cache(kv_fraction, kv_gib, workspace_mb)
-        self._build_wrappers(workspace_mb)
+        self._build_cache(kv_fraction, kv_gib)
 
     # ----------------------------------------------------------------- setup #
     def _build_rope_tables(self, max_total_len):
@@ -121,10 +122,10 @@ class MuseModel:
                    for layer in self.weights.layers]
         self.lm_head_t = self.weights.lm_head.t()
 
-    def _build_cache(self, kv_fraction, kv_gib, workspace_mb):
+    def _build_cache(self, kv_fraction, kv_gib):
         cfg = self.cfg
         free, total = torch.cuda.mem_get_info(self.device)
-        reserve = int(3 * workspace_mb * 2 ** 20) + (1 << 30)
+        reserve = 1 << 30
         budget = int(kv_gib * 2 ** 30) if kv_gib is not None else int(free * kv_fraction)
         pages_full, pages_slide = plan_pool_sizes(
             budget, self.page_size, len(cfg.full_layers), len(cfg.sliding_layers),
@@ -134,42 +135,7 @@ class MuseModel:
         self.log(f"GPU free {free / 2 ** 30:.2f} of {total / 2 ** 30:.2f} GiB; "
                  f"kv cache {self.cache.describe()}")
 
-    def _build_wrappers(self, workspace_mb):
-        import flashinfer
-
-        def workspace(megabytes):
-            return torch.empty(megabytes * 2 ** 20, dtype=torch.uint8, device=self.device)
-
-        self.prefill_full = flashinfer.BatchPrefillWithPagedKVCacheWrapper(
-            workspace(workspace_mb), "NHD")
-        self.prefill_slide = flashinfer.BatchPrefillWithPagedKVCacheWrapper(
-            workspace(workspace_mb), "NHD")
-        self.decode_full = flashinfer.BatchDecodeWithPagedKVCacheWrapper(
-            workspace(workspace_mb // 2), "NHD", use_tensor_cores=True)
-        self.decode_slide = flashinfer.BatchDecodeWithPagedKVCacheWrapper(
-            workspace(workspace_mb // 2), "NHD", use_tensor_cores=True)
-
     # --------------------------------------------------------------- forward #
-    def _plan(self, step: StepInput):
-        cfg = self.cfg
-        shared = dict(num_qo_heads=cfg.num_attention_heads,
-                      num_kv_heads=cfg.num_key_value_heads,
-                      page_size=self.page_size, q_data_type=torch.bfloat16,
-                      kv_data_type=torch.bfloat16, sm_scale=self.sm_scale)
-        if step.decode_only:
-            self.decode_full.plan(step.kv_indptr_full, step.kv_indices_full, step.kv_last_full,
-                                  head_dim=cfg.head_dim, window_left=-1, **shared)
-            self.decode_slide.plan(step.kv_indptr_slide, step.kv_indices_slide,
-                                   step.kv_last_slide, head_dim=cfg.head_dim,
-                                   window_left=self.window_left, **shared)
-        else:
-            self.prefill_full.plan(step.qo_indptr, step.kv_indptr_full, step.kv_indices_full,
-                                   step.kv_last_full, head_dim_qk=cfg.head_dim, causal=True,
-                                   window_left=-1, **shared)
-            self.prefill_slide.plan(step.qo_indptr, step.kv_indptr_slide, step.kv_indices_slide,
-                                    step.kv_last_slide, head_dim_qk=cfg.head_dim, causal=True,
-                                    window_left=self.window_left, **shared)
-
     def hidden_states(self, step: StepInput, capture: tuple[int, ...] = ()):
         """Run the decoder stack; return the normalized final hidden states.
 
@@ -178,7 +144,6 @@ class MuseModel:
         """
         cfg = self.cfg
         n = step.n_tokens
-        self._plan(step)
         hidden, hidden_n, delta = self.hidden[:n], self.hidden_n[:n], self.delta[:n]
         qkvg = self.qkvg[:n]
         q_buf, k_buf, v_buf = self.q_buf[:n], self.k_buf[:n], self.v_buf[:n]
@@ -206,11 +171,18 @@ class MuseModel:
             k_pool, v_pool = self.cache.pool_for(index)
             kernels.kv_write(k_buf, v_buf, k_pool, v_pool,
                              step.slots_slide if sliding else step.slots_full)
-            if step.decode_only:
-                runner = self.decode_slide if sliding else self.decode_full
-            else:
-                runner = self.prefill_slide if sliding else self.prefill_full
-            runner.run(q_buf, (k_pool, v_pool), out=attn3)
+            paged_attention(
+                q_buf, attn3, k_pool, v_pool,
+                step.kv_indices_slide if sliding else step.kv_indices_full,
+                step.blk_seq, step.blk_t0, step.qo_indptr,
+                step.kv_len_slide if sliding else step.kv_len_full,
+                step.page_base_slide if sliding else step.page_base_full,
+                sm_scale=self.sm_scale,
+                window=cfg.sliding_window if sliding else 0,
+                n_kv_heads=cfg.num_key_value_heads, group=cfg.num_key_value_groups,
+                head_dim=cfg.head_dim, page_size=self.page_size,
+                block_t=step.block_t, block_n=self.block_n,
+                num_warps=4 if step.block_t == 1 else 8)
 
             kernels.gate_mul(attn, qkvg, self.gate_offset, out=gated)
             torch.mm(gated, wt["o"], out=delta)
