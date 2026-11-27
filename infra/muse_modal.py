@@ -158,7 +158,7 @@ def capture(engine_args: list[str] | None = None, count: int = 48, seed: int = 7
 @app.local_entrypoint()
 def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
          seconds: float = 60.0, seed: int = 42, count: int = 48,
-         out: str = "", workload: str = "mixed"):
+         out: str = "", workload: str = "mixed", records: str = ""):
     import json
     import pathlib
 
@@ -171,8 +171,14 @@ def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
         result = bench.remote(engine_args, workload, rate, seconds, seed)
     elif action == "capture":
         result = capture.remote(engine_args, count, seed)
+    elif action == "reference":
+        payload = json.loads(pathlib.Path(records).read_text())
+        result = reference_check.remote(payload["records"])
     elif action == "verify":
         captured = capture.remote(engine_args, count, seed)
+        if out:
+            pathlib.Path(out.replace(".json", "-capture.json")).write_text(
+                json.dumps(captured))
         graded = reference_check.remote(captured["records"])
         result = {"capture": {k: v for k, v in captured.items() if k != "records"},
                   "reference": graded}

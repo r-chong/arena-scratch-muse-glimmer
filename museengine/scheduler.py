@@ -40,6 +40,7 @@ class Sequence:
     pages_slide: list[int] = field(default_factory=list)
     slide_base_block: int = 0
     scheduled: int = 0           # tokens charged to the step in flight
+    waited_steps: int = 0        # consecutive steps passed over while prefilling
     preemptions: int = 0
     first_token_at: float | None = None
 
@@ -57,8 +58,9 @@ class Sequence:
 
 
 class Engine:
-    def __init__(self, model, *, max_batch_tokens=1024, prefill_tokens=1024,
-                 max_seqs=128, page_margin=24, log=print, drafter=None,
+    def __init__(self, model, *, max_batch_tokens=1152, prefill_tokens=1024,
+                 max_seqs=96, page_margin=24, min_prefill_chunk=128,
+                 starve_steps=48, cuda_graphs=True, log=print, drafter=None,
                  spec_tokens=0):
         self.model = model
         self.cache = model.cache
@@ -68,6 +70,9 @@ class Engine:
         self.prefill_tokens = prefill_tokens
         self.max_seqs = max_seqs
         self.page_margin = page_margin
+        self.min_prefill_chunk = min_prefill_chunk
+        self.starve_steps = starve_steps
+        self.cuda_graphs = cuda_graphs
         self.log = log
         self.drafter = drafter
         self.spec_tokens = spec_tokens
@@ -110,6 +115,15 @@ class Engine:
         self._idx_s_dev = torch.empty_like(self._idx_s_host, device=device)
         self._idx_f_np, self._idx_s_np = self._idx_f_host.numpy(), self._idx_s_host.numpy()
         self._out_host = torch.empty(max(max_seqs, width), dtype=torch.int64, pin_memory=True)
+        # Padding rows for graph-captured decode steps attend to a reserved
+        # page each pool keeps aside.  Their hidden states are identical and
+        # never feed a real row, because every kernel here is row-local.
+        self._scratch_full = self.cache.alloc_full.alloc(1)[0]
+        self._scratch_slide = self.cache.alloc_slide.alloc(1)[0]
+        for pool in (self.cache.k_full, self.cache.v_full):
+            pool[:, self._scratch_full].zero_()
+        for pool in (self.cache.k_slide, self.cache.v_slide):
+            pool[:, self._scratch_slide].zero_()
 
     # ---------------------------------------------------------------- submit #
     def submit(self, seq: Sequence):
@@ -182,6 +196,17 @@ class Engine:
 
     # ------------------------------------------------------------ build step #
     def _select(self) -> list[tuple[Sequence, int]]:
+        """Pick this step's members: every pending decode, then prompt chunks.
+
+        Decodes are close to free -- the step has to read all 55.8 GiB of
+        weights either way -- so they always join.  The remaining token budget
+        goes to prompts shortest-remaining-first, which is what keeps a 400-token
+        function call from queueing behind a 16k-token multi-turn prompt.  A
+        sequence either gets a chunk worth scheduling or waits for the next
+        step, because trickling a prompt through in 8-token slices turns one
+        prefill into fifty steps of time to first token.  Sequences passed over
+        for ``starve_steps`` steps move to the front so long prompts still land.
+        """
         members: list[tuple[Sequence, int]] = []
         budget = self.max_batch_tokens
         prefill_left = self.prefill_tokens
@@ -190,26 +215,41 @@ class Engine:
             if seq.pending == 1 and budget > 0:
                 members.append((seq, 1))
                 budget -= 1
-        for seq in self.running:
-            if seq.pending > 1 and budget > 0 and prefill_left > 0:
-                take = min(seq.pending, budget, prefill_left)
-                members.append((seq, take))
-                budget -= take
-                prefill_left -= take
 
-        while (self.waiting and budget > 0 and prefill_left > 0
-               and len(self.running) + 1 <= self.max_seqs):
-            seq = self.waiting[0]
-            need_full, need_slide = self._admission_pages(seq)
-            if (need_full > self.cache.alloc_full.n_free
-                    or need_slide > self.cache.alloc_slide.n_free):
+        candidates = [(False, seq) for seq in self.running if seq.pending > 1]
+        candidates += [(True, seq) for seq in self.waiting]
+        candidates.sort(key=lambda item: (-(item[1].waited_steps // self.starve_steps),
+                                          item[1].pending))
+
+        seats = self.max_seqs - len(self.running)
+        admitted: list[Sequence] = []
+        served: set[int] = set()
+        for is_new, seq in candidates:
+            room = min(budget, prefill_left)
+            if room <= 0:
                 break
-            self.waiting.pop(0)
-            self.running.append(seq)
-            take = min(seq.pending, budget, prefill_left)
+            take = min(seq.pending, room)
+            if take < min(seq.pending, self.min_prefill_chunk):
+                continue
+            if is_new:
+                if seats <= 0:
+                    continue
+                need_full, need_slide = self._admission_pages(seq)
+                if (need_full > self.cache.alloc_full.n_free
+                        or need_slide > self.cache.alloc_slide.n_free):
+                    continue
+                seats -= 1
+                admitted.append(seq)
             members.append((seq, take))
+            served.add(id(seq))
             budget -= take
             prefill_left -= take
+
+        for seq in admitted:
+            self.waiting.remove(seq)
+            self.running.append(seq)
+        for _is_new, seq in candidates:
+            seq.waited_steps = 0 if id(seq) in served else seq.waited_steps + 1
         return members
 
     def build_step(self):
@@ -234,7 +274,10 @@ class Engine:
                 self.waiting.insert(0, seq)
         if not kept:
             return None, []
-        return self._encode(kept), kept
+        pad_to = None
+        if self.cuda_graphs and all(take == 1 for _, take in kept):
+            pad_to = self.model.bucket_for(len(kept))
+        return self._encode(kept, pad_to), kept
 
     def _view(self, name: str, count: int):
         offset, capacity = self._layout[name]
@@ -246,12 +289,13 @@ class Engine:
         offset, _capacity = self._layout[name]
         return self._dev_ints[offset:offset + count]
 
-    def _encode(self, members: list[tuple[Sequence, int]]):
+    def _encode(self, members: list[tuple[Sequence, int]], pad_to: int | None = None):
         page = self.page_size
-        total = sum(take for _, take in members)
-        batch = len(members)
+        real = len(members)
         decode_only = all(take == 1 for _, take in members)
         block_t = 1 if decode_only else self.model.prefill_block_t
+        batch = max(pad_to, real) if (pad_to and decode_only) else real
+        total = sum(take for _, take in members) + (batch - real)
 
         tokens = self._view("tokens", total)
         positions = self._view("positions", total)
@@ -266,39 +310,55 @@ class Engine:
         idx_f, idx_s = self._idx_f_np, self._idx_s_np
 
         cursor = off_f = off_s = n_rows = 0
-        q_lens = np.empty(batch, dtype=np.int64)
-        for order, (seq, take) in enumerate(members):
-            start = seq.n_computed
-            end = start + take
-            pos = np.arange(start, end, dtype=np.int64)
-            tokens[cursor:cursor + take] = seq.tokens[start:end]
-            positions[cursor:cursor + take] = pos
-            blocks = pos // page
-            full_pages = np.asarray(seq.pages_full, dtype=np.int64)
-            slide_pages = np.asarray(seq.pages_slide, dtype=np.int64)
-            slots_f[cursor:cursor + take] = full_pages[blocks] * page + pos % page
-            slots_s[cursor:cursor + take] = (
-                slide_pages[blocks - seq.slide_base_block] * page + pos % page)
-
-            qo[order] = cursor
-            q_lens[order] = take
-            n_full = self._needed_full_pages(end)
-            idx_f[off_f:off_f + n_full] = full_pages[:n_full]
-            base_f[order] = off_f
-            off_f += n_full
-            len_f[order] = end
-
-            n_slide = n_full - seq.slide_base_block
-            idx_s[off_s:off_s + n_slide] = slide_pages[:n_slide]
-            base_s[order] = off_s
-            off_s += n_slide
-            len_s[order] = end - seq.slide_base_block * page
-
-            if end == len(seq.tokens):
-                rows[n_rows] = cursor + take - 1
+        q_lens = np.ones(batch, dtype=np.int64)
+        for order in range(batch):
+            if order < real:
+                seq, take = members[order]
+                start = seq.n_computed
+                end = start + take
+                pos = np.arange(start, end, dtype=np.int64)
+                tokens[cursor:cursor + take] = seq.tokens[start:end]
+                positions[cursor:cursor + take] = pos
+                blocks = pos // page
+                full_pages = np.asarray(seq.pages_full, dtype=np.int64)
+                slide_pages = np.asarray(seq.pages_slide, dtype=np.int64)
+                slots_f[cursor:cursor + take] = full_pages[blocks] * page + pos % page
+                slots_s[cursor:cursor + take] = (
+                    slide_pages[blocks - seq.slide_base_block] * page + pos % page)
+                n_full = self._needed_full_pages(end)
+                n_slide = n_full - seq.slide_base_block
+                idx_f[off_f:off_f + n_full] = full_pages[:n_full]
+                idx_s[off_s:off_s + n_slide] = slide_pages[:n_slide]
+                qo[order] = cursor
+                q_lens[order] = take
+                base_f[order] = off_f
+                base_s[order] = off_s
+                len_f[order] = end
+                len_s[order] = end - seq.slide_base_block * page
+                off_f += n_full
+                off_s += n_slide
+                if end == len(seq.tokens):
+                    rows[n_rows] = cursor + take - 1
+                    n_rows += 1
+                seq.scheduled = take
+                cursor += take
+            else:
+                tokens[cursor] = 0
+                positions[cursor] = 0
+                slots_f[cursor] = self._scratch_full * page
+                slots_s[cursor] = self._scratch_slide * page
+                idx_f[off_f] = self._scratch_full
+                idx_s[off_s] = self._scratch_slide
+                qo[order] = cursor
+                base_f[order] = off_f
+                base_s[order] = off_s
+                len_f[order] = 1
+                len_s[order] = 1
+                rows[n_rows] = cursor
                 n_rows += 1
-            seq.scheduled = take
-            cursor += take
+                off_f += 1
+                off_s += 1
+                cursor += 1
         qo[batch] = cursor
         base_f[batch] = off_f
         base_s[batch] = off_s
@@ -329,7 +389,21 @@ class Engine:
             kv_len_slide=self._dev("len_s", batch),
             kv_indices_slide=self._idx_s_dev[:off_s],
             decode_only=decode_only,
+            padded_to=batch if (pad_to is not None and decode_only) else None,
         )
+
+    # ------------------------------------------------------------ CUDA graph #
+    BUCKETS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 80, 96)
+
+    def capture_graphs(self):
+        """Record decode graphs for padded batch sizes up to ``max_seqs``."""
+        if not self.cuda_graphs:
+            return
+        buckets = [b for b in self.BUCKETS if b <= self.max_seqs]
+        if self.max_seqs not in buckets:
+            buckets.append(self.max_seqs)
+        self.model.capture_decode_graphs(
+            lambda size: self._encode([], pad_to=size), buckets, log=self.log)
 
     # ------------------------------------------------------------------ loop #
     async def run(self):
@@ -347,7 +421,10 @@ class Engine:
             started = time.perf_counter()
             produced = sum(1 for seq, take in members
                            if seq.n_computed + take == len(seq.tokens))
-            new_tokens, _ = self.model.forward(step)
+            if step.padded_to is not None:
+                new_tokens = self.model.replay(step.padded_to)[:produced]
+            else:
+                new_tokens, _ = self.model.forward(step)
             host = self._out_host[:produced]
             host.copy_(new_tokens, non_blocking=True)
             event = torch.cuda.Event()

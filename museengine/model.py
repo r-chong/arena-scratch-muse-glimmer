@@ -46,6 +46,7 @@ class StepInput:
     kv_len_slide: torch.Tensor
     kv_indices_slide: torch.Tensor
     decode_only: bool
+    padded_to: int | None = None
 
 
 class MuseModel:
@@ -115,6 +116,8 @@ class MuseModel:
         self.mlp_out = torch.empty((t, cfg.intermediate_size), **kw)
         self.logits = torch.empty((self.max_logit_rows, cfg.vocab_size), **kw)
         self.rows_buf = torch.empty((self.max_logit_rows, cfg.hidden_size), **kw)
+        self.graphs: dict[int, tuple] = {}
+        self.graph_buckets: tuple[int, ...] = ()
         self.gate_offset = cfg.q_dim + 2 * cfg.kv_dim
         # Transposed views so every projection is a TN GEMM with no copies.
         self.wt = [{"qkvg": layer.qkvg.t(), "o": layer.o.t(),
@@ -213,6 +216,52 @@ class MuseModel:
         logits = self.logits[:rows]
         torch.mm(picked, self.lm_head_t, out=logits)
         return logits.argmax(dim=-1, keepdim=False), captured
+
+    # ---------------------------------------------------------- CUDA graphs #
+    def capture_decode_graphs(self, make_step, buckets, log=None):
+        """Record one graph per padded decode batch size.
+
+        A batch-1 decode step issues ~630 kernels to read 55.8 GiB of weights;
+        the launches alone cost about a sixth of the step.  Replaying a graph
+        removes them.  Capture needs every step tensor at a fixed address, which
+        the scheduler's single pinned staging block already guarantees, and
+        every kernel already compiled, which warmup guarantees.
+        """
+        log = log or self.log
+        recorded = []
+        side = torch.cuda.Stream(device=self.device)
+        for size in sorted(set(buckets)):
+            if size > self.max_logit_rows or size > self.max_batch_tokens:
+                continue
+            step = make_step(size)
+            # Warm up on a side stream, as CUDA graph capture requires: it
+            # settles cuBLAS workspaces and any lazy kernel setup off the
+            # capture stream.
+            side.wait_stream(torch.cuda.current_stream(self.device))
+            with torch.cuda.stream(side):
+                for _ in range(3):
+                    self.forward(step)
+            torch.cuda.current_stream(self.device).wait_stream(side)
+            torch.cuda.synchronize(self.device)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                sampled, _ = self.forward(step)
+            self.graphs[size] = (graph, sampled)
+            recorded.append(size)
+        self.graph_buckets = tuple(recorded)
+        torch.cuda.synchronize(self.device)
+        log(f"captured decode graphs for batches {recorded}")
+
+    def bucket_for(self, batch: int) -> int | None:
+        for size in self.graph_buckets:
+            if size >= batch:
+                return size
+        return None
+
+    def replay(self, bucket: int) -> torch.Tensor:
+        graph, sampled = self.graphs[bucket]
+        graph.replay()
+        return sampled
 
     def logits_for(self, step: StepInput, capture: tuple[int, ...] = ()):
         hidden_n, captured = self.hidden_states(step, capture)

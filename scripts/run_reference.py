@@ -25,7 +25,11 @@ def run(checkpoint: str, revision: str, records: list[dict]) -> dict:
     worst = 0.0
     worst_id = None
     text_failures = []
-    for record in records:
+    # Shortest prompts first so partial progress is informative if this is cut
+    # short, and so the log shows where time goes.
+    records = sorted(records, key=lambda r: len(r.get("prompt_token_ids") or []))
+    for position, record in enumerate(records):
+        tick = time.time()
         prompt = tuple(record["prompt_token_ids"])
         output = tuple(record["token_ids"])
         if not output:
@@ -35,6 +39,9 @@ def run(checkpoint: str, revision: str, records: list[dict]) -> dict:
         rows.append({"id": record["id"], "category": record.get("category"),
                      "tokens": len(output), "mismatches": mismatches,
                      "rate": mismatches / len(output)})
+        print(f"[{position + 1}/{len(records)}] {record['id']} prompt={len(prompt)} "
+              f"out={len(output)} mismatches={mismatches} "
+              f"{time.time() - tick:.1f}s", flush=True)
         total_tokens += len(output)
         total_mismatches += mismatches
         if len(output) >= 50 and mismatches / len(output) > worst:

@@ -187,8 +187,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--page-size", type=int, default=64)
-    parser.add_argument("--max-batch-tokens", type=int, default=1024)
+    parser.add_argument("--max-batch-tokens", type=int, default=1152)
     parser.add_argument("--prefill-tokens", type=int, default=1024)
+    parser.add_argument("--min-prefill-chunk", type=int, default=128)
     parser.add_argument("--max-seqs", type=int, default=96)
     parser.add_argument("--kv-gib", type=float, default=None)
     parser.add_argument("--kv-fraction", type=float, default=0.90)
@@ -198,6 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--num-speculative-tokens", type=int, default=15)
     parser.add_argument("--prefix-cache", choices=("off", "on"), default="off")
     parser.add_argument("--warmup", choices=("off", "on"), default="on")
+    parser.add_argument("--cuda-graphs", choices=("off", "on"), default="on")
     return parser
 
 
@@ -230,12 +232,15 @@ def main(argv=None):
         log("drafter ready")
     engine = Engine(model, max_batch_tokens=args.max_batch_tokens,
                     prefill_tokens=args.prefill_tokens, max_seqs=args.max_seqs,
+                    min_prefill_chunk=args.min_prefill_chunk,
+                    cuda_graphs=args.cuda_graphs == "on",
                     log=log, drafter=drafter,
                     spec_tokens=args.num_speculative_tokens if drafter else 0)
     if args.warmup == "on":
         from .warmup import warm_up
 
         warm_up(model, engine, log=log)
+    engine.capture_graphs()
     server = Server(engine, tokenizer, model_name=args.served_model_name,
                     max_model_len=args.max_model_len, log=log)
     log(f"serving {args.served_model_name} on {args.host}:{args.port} "

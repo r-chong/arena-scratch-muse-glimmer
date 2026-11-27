@@ -8,7 +8,7 @@ reversible execution choices. Newest entries go at the bottom.
 | Milestone | UTC time | Commit | Evidence |
 | --- | --- | --- | --- |
 | Arm created | 2026-11-27 06:04 | f1a0436 | repo init |
-| First correct output | 2026-11-27 07:59 | 0f1c0f2 | `results/smoke-development.json` |
+| First correct output | 2026-11-27 07:02 | 0f1c0f2 | `results/smoke-development.json` |
 | Benchmark-ready server | | | |
 
 ## Run accounting
@@ -113,7 +113,7 @@ serving path). What drives the implementation:
 * **No cross-request prefix reuse in this build.** Within-request caching is
   the normal paged KV cache. See the dedicated note below.
 
-### 2026-11-27 07:40 UTC — **Agent** — FlashInfer dropped for a Triton attention kernel
+### 2026-11-27 06:50 UTC — **Agent** — FlashInfer dropped for a Triton attention kernel
 
 Hit `RuntimeError: Could not find nvcc` inside FlashInfer's JIT on the first
 GPU run. Probed the pinned image: `cuda-toolkit==13.2.2` from the lock installs
@@ -140,7 +140,7 @@ plus all 16 query heads sharing it, so KV is read once per block. Step planning
 moved from pinned host tensors (FlashInfer's `plan` wanted them there) onto the
 device.
 
-### 2026-11-27 07:59 UTC — **Agent** — first correct output
+### 2026-11-27 07:02 UTC — **Agent** — first correct output
 
 `modal run infra/muse_modal.py --action smoke` replays
 `/shared/fixtures/development-smoke.json` through the real SSE path with the

@@ -46,10 +46,14 @@ class Harness:
             kv_gib=options.get("kv_gib"), log=self.log)
         self.engine = Engine(self.model, max_batch_tokens=options["max_batch_tokens"],
                              prefill_tokens=options["prefill_tokens"],
-                             max_seqs=options["max_seqs"], log=self.log)
+                             max_seqs=options["max_seqs"],
+                             min_prefill_chunk=options.get("min_prefill_chunk", 128),
+                             cuda_graphs=options.get("cuda_graphs", True),
+                             log=self.log)
         self._task = asyncio.create_task(self.engine.run())
         if options.get("warmup", True):
             warm_up(self.model, self.engine, log=self.log)
+        self.engine.capture_graphs()
         self.server = Server(self.engine, tokenizer, model_name="muse-grading", log=self.log)
         app = web.Application(client_max_size=64 * 2 ** 20)
         app.router.add_post("/v1/completions", self.server.completions)
@@ -78,15 +82,19 @@ def options_from(engine_args: list[str]) -> dict:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--page-size", type=int, default=64)
-    parser.add_argument("--max-batch-tokens", type=int, default=1024)
+    parser.add_argument("--max-batch-tokens", type=int, default=1152)
     parser.add_argument("--prefill-tokens", type=int, default=1024)
+    parser.add_argument("--min-prefill-chunk", type=int, default=128)
     parser.add_argument("--max-seqs", type=int, default=96)
     parser.add_argument("--kv-gib", type=float, default=None)
     parser.add_argument("--no-warmup", action="store_true")
+    parser.add_argument("--no-cuda-graphs", action="store_true")
     args = parser.parse_args(engine_args)
     return {"page_size": args.page_size, "max_batch_tokens": args.max_batch_tokens,
             "prefill_tokens": args.prefill_tokens, "max_seqs": args.max_seqs,
-            "kv_gib": args.kv_gib, "warmup": not args.no_warmup}
+            "kv_gib": args.kv_gib, "warmup": not args.no_warmup,
+            "min_prefill_chunk": args.min_prefill_chunk,
+            "cuda_graphs": not args.no_cuda_graphs}
 
 
 def timer():
