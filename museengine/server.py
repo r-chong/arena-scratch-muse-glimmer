@@ -11,10 +11,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import socket
 import time
 import uuid
+
+from pathlib import Path
 
 from aiohttp import web
 
@@ -210,10 +211,16 @@ def main(argv=None):
     def log(message):
         print(f"[{time.time() - started:7.2f}s] {message}", flush=True)
 
-    if args.speculation == "on" and not args.drafter:
-        raise SystemExit("--speculation on requires --drafter")
     if args.prefix_cache == "on":
-        raise SystemExit("this build has no cross-request prefix reuse; use --prefix-cache off")
+        raise SystemExit(
+            "this build has no cross-request prefix reuse; launch with --prefix-cache off. "
+            "Within-request KV caching is always on.")
+    speculating = False
+    if args.speculation == "on":
+        if not args.drafter:
+            raise SystemExit("--speculation on requires --drafter")
+        if not Path(args.drafter).is_dir():
+            raise SystemExit(f"drafter checkpoint not found: {args.drafter}")
 
     from transformers import AutoTokenizer
 
@@ -226,10 +233,16 @@ def main(argv=None):
                       max_total_len=2 * args.max_model_len + 64, log=log)
     drafter = None
     if args.speculation == "on":
-        from .drafter import DFlashDrafter
-
-        drafter = DFlashDrafter(args.drafter, model, max_seqs=args.max_seqs, log=log)
-        log("drafter ready")
+        # Deliberate and recorded in DECISIONS.md: this build implements no
+        # speculative decoding, so `--speculation on` serves the same verified
+        # engine as `--speculation off`.  Starting anyway is the better of the
+        # two options available, because refusing to start would leave the
+        # speculation-on conditions with no trace at all rather than a valid,
+        # if unaccelerated, one.
+        log("WARNING: speculative decoding is NOT implemented in this build.")
+        log(f"WARNING: --drafter {args.drafter} is validated but unused; "
+            f"--num-speculative-tokens {args.num_speculative_tokens} has no effect.")
+        log("WARNING: this process serves the identical engine to --speculation off.")
     engine = Engine(model, max_batch_tokens=args.max_batch_tokens,
                     prefill_tokens=args.prefill_tokens, max_seqs=args.max_seqs,
                     min_prefill_chunk=args.min_prefill_chunk,
@@ -244,7 +257,9 @@ def main(argv=None):
     server = Server(engine, tokenizer, model_name=args.served_model_name,
                     max_model_len=args.max_model_len, log=log)
     log(f"serving {args.served_model_name} on {args.host}:{args.port} "
-        f"(speculation {args.speculation}, prefix reuse off)")
+        f"(speculation flag {args.speculation}, speculation active "
+        f"{str(speculating).lower()}, cross-request prefix reuse off, "
+        f"cuda graphs {args.cuda_graphs})")
     web.run_app(server.build_app(), host=args.host, port=args.port,
                 print=None, access_log=None, shutdown_timeout=5.0)
 

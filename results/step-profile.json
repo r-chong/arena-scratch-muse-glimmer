@@ -1,0 +1,169 @@
+{
+  "weight_gib": 51.88,
+  "matmul_params_b": 26.51,
+  "options": {
+    "page_size": 64,
+    "max_batch_tokens": 2304,
+    "prefill_tokens": 2048,
+    "max_seqs": 96,
+    "kv_gib": null,
+    "warmup": true,
+    "min_prefill_chunk": 128,
+    "cuda_graphs": true
+  },
+  "results": [
+    {
+      "label": "decode1",
+      "median_ms": 20.465,
+      "min_ms": 20.441,
+      "n": 6,
+      "shape": [
+        1,
+        1,
+        1,
+        true
+      ],
+      "tokens_per_s": 48.9,
+      "gib_per_s": 2535.2,
+      "pct_of_3350_gb_s": 81.3
+    },
+    {
+      "label": "decode4",
+      "median_ms": 20.609,
+      "min_ms": 20.585,
+      "n": 6,
+      "shape": [
+        4,
+        4,
+        4,
+        true
+      ],
+      "tokens_per_s": 194.1,
+      "gib_per_s": 2517.5,
+      "pct_of_3350_gb_s": 80.7
+    },
+    {
+      "label": "decode8",
+      "median_ms": 20.74,
+      "min_ms": 20.692,
+      "n": 6,
+      "shape": [
+        8,
+        8,
+        8,
+        true
+      ],
+      "tokens_per_s": 385.7,
+      "gib_per_s": 2501.6,
+      "pct_of_3350_gb_s": 80.2
+    },
+    {
+      "label": "decode16",
+      "median_ms": 20.963,
+      "min_ms": 20.925,
+      "n": 6,
+      "shape": [
+        16,
+        16,
+        16,
+        true
+      ],
+      "tokens_per_s": 763.2,
+      "gib_per_s": 2475.0,
+      "pct_of_3350_gb_s": 79.3
+    },
+    {
+      "label": "decode32",
+      "median_ms": 20.671,
+      "min_ms": 20.664,
+      "n": 6,
+      "shape": [
+        32,
+        32,
+        32,
+        true
+      ],
+      "tokens_per_s": 1548.1,
+      "gib_per_s": 2510.0,
+      "pct_of_3350_gb_s": 80.4
+    },
+    {
+      "label": "decode64",
+      "median_ms": 21.918,
+      "min_ms": 21.902,
+      "n": 6,
+      "shape": [
+        64,
+        64,
+        64,
+        true
+      ],
+      "tokens_per_s": 2920.0,
+      "gib_per_s": 2367.2,
+      "pct_of_3350_gb_s": 75.9
+    },
+    {
+      "label": "decode96",
+      "median_ms": 23.108,
+      "min_ms": 23.1,
+      "n": 6,
+      "shape": [
+        96,
+        96,
+        96,
+        true
+      ],
+      "tokens_per_s": 4154.4,
+      "gib_per_s": 2245.3,
+      "pct_of_3350_gb_s": 72.0
+    },
+    {
+      "label": "prefill256",
+      "median_ms": 25.495,
+      "tokens_per_s": 10041.1,
+      "tflops": 532.4
+    },
+    {
+      "label": "prefill512",
+      "median_ms": 41.275,
+      "tokens_per_s": 12404.6,
+      "tflops": 657.7
+    },
+    {
+      "label": "prefill1024",
+      "median_ms": 82.279,
+      "tokens_per_s": 12445.5,
+      "tflops": 659.8
+    },
+    {
+      "label": "prefill2048",
+      "median_ms": 159.529,
+      "tokens_per_s": 12837.8,
+      "tflops": 680.6
+    }
+  ],
+  "timeline": [
+    "  31.48s weights loaded in 23.2s (51.96 GiB resident)",
+    "  31.59s GPU free 26.05 of 79.19 GiB; kv cache {'page_size': 64, 'pages_full': 18491, 'pages_slide': 3264, 'full_tokens': 1183424, 'slide_tokens': 208896, 'gib': 1.33}",
+    "  32.79s warmup chunked-prefill: prompt=4608 batch=1 in 1.2s",
+    "  32.93s warmup short-prefill: prompt=17 batch=3 in 0.1s",
+    "  33.00s warmup decode1: prompt=9 batch=1 in 0.1s",
+    "  33.08s warmup decode8: prompt=9 batch=8 in 0.1s",
+    "  33.17s warmup decode32: prompt=9 batch=32 in 0.1s",
+    "  33.31s warmup decode96: prompt=9 batch=96 in 0.1s",
+    "  33.31s warmup complete in 1.7s; GPU free 3.51 of 79.19 GiB",
+    "  34.51s captured decode graphs for batches [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 80, 96]",
+    "  34.51s server listening",
+    "  34.72s decode1: 20.465 ms  2535.2 GiB/s weights (81.3% of HBM peak)",
+    "  35.03s decode4: 20.609 ms  2517.5 GiB/s weights (80.7% of HBM peak)",
+    "  35.50s decode8: 20.74 ms  2501.6 GiB/s weights (80.2% of HBM peak)",
+    "  36.27s decode16: 20.963 ms  2475.0 GiB/s weights (79.3% of HBM peak)",
+    "  37.67s decode32: 20.671 ms  2510.0 GiB/s weights (80.4% of HBM peak)",
+    "  40.34s decode64: 21.918 ms  2367.2 GiB/s weights (75.9% of HBM peak)",
+    "  44.25s decode96: 23.108 ms  2245.3 GiB/s weights (72.0% of HBM peak)",
+    "  44.36s prefill256: 25.495 ms  10041.1 tok/s  532.4 TFLOP/s",
+    "  44.53s prefill512: 41.275 ms  12404.6 tok/s  657.7 TFLOP/s",
+    "  44.86s prefill1024: 82.279 ms  12445.5 tok/s  659.8 TFLOP/s",
+    "  45.51s prefill2048: 159.529 ms  12837.8 tok/s  680.6 TFLOP/s"
+  ]
+}

@@ -151,3 +151,72 @@ Timings on that run: weights 28.0s, kernel warmup 16.4s, TTFT 47.1 ms on an
 82-token prompt (target 300 ms), TPOT 20.1 ms at batch 1 (target 50 ms).
 A batch-1 decode step has to read all 55.8 GiB of weights, which is 16.7 ms at
 H100 HBM bandwidth, so 20.1 ms is 83% of the hardware floor.
+
+### 2026-11-27 07:20 UTC — **Agent** — scheduling fix found by benchmarking
+
+First synthetic replay at the protocol's low rate (1.15 req/s, development
+prompts in the scored category mix, gamma session gaps at the protocol CVs)
+scored an HLS r-geomean of 0.597 with only 86% of requests inside their
+targets. Time to first token for short function calls was 76 ms at p50 but
+560 ms at p95 against a 300 ms target.
+
+Cause: the per-step prefill budget was shared in `running` order, so a
+16k-token prompt took nearly the whole budget and a freshly arrived 400-token
+prompt got the 8 tokens left over — turning one prefill into fifty steps.
+
+Fix: prefill candidates (both in-progress and waiting) are pooled and sorted
+shortest-remaining-first, a sequence must be offered at least
+`--min-prefill-chunk` tokens or it waits for the next step, and anything passed
+over for `starve_steps` steps is promoted so long prompts still land.
+
+Result at the same rate and seed: r-geomean 0.517, **100%** of requests inside
+both targets, function-call p95 TTFT 560 ms to 172 ms. Evidence in
+`results/bench-low-1.15.json`.
+
+### 2026-11-27 07:40 UTC — **Agent** — CUDA graphs: small, kept anyway
+
+Captured one decode graph per padded batch size (1..96, 14 buckets) to remove
+~630 kernel launches per decode step. Measured gain was ~1%: r-geomean 0.517 to
+0.514 at low rate, 0.759 to 0.740 at high rate.
+
+The reason it is small is worth recording, because it also says where the
+ceiling is. A decode step has to read all 51.88 GiB of weights, which takes
+16.5 ms at H100 HBM3 bandwidth. Measured step time is 20.5 ms at batch 1 and
+23.1 ms at batch 96 — 81% and 72% of HBM peak respectively. The step was
+already bandwidth-bound, not launch-bound. Graphs are kept because they are
+free once captured and they cut host CPU use, which matters when the event loop
+is also serving 30 concurrent SSE streams.
+
+### 2026-11-27 07:45 UTC — **Agent** — kernel efficiency measured
+
+`--action profile` (`results/step-profile.json`), one H100:
+
+| step | time | achieved |
+| --- | --- | --- |
+| decode, batch 1 | 20.5 ms | 2535 GiB/s weights = 81% of HBM peak |
+| decode, batch 32 | 20.7 ms | 1548 tok/s |
+| decode, batch 96 | 23.1 ms | 4154 tok/s, 72% of HBM peak |
+| prefill, 512 tok | 41.3 ms | 12405 tok/s, 658 TFLOP/s |
+| prefill, 1024 tok | 82.3 ms | 12446 tok/s, 660 TFLOP/s |
+| prefill, 2048 tok | 159.5 ms | 12838 tok/s, 681 TFLOP/s |
+
+681 TFLOP/s is 69% of the H100's 990 TFLOP/s dense BF16 peak, and decode is
+within 20% of the memory-bandwidth floor. Both paths are close enough to the
+hardware that further kernel work has little left to win; the remaining
+headroom is in scheduling, which is where the next measurements went.
+
+### 2026-11-27 07:42 UTC — **Agent** — correctness gate passes
+
+`--action verify` captured 40 development requests across all four scored
+categories through the real SSE path, then teacher-forced every served token
+against the pinned HF BF16 reference — the same `HFReference` oracle the grader
+uses, on the same checkpoint revision and GPU.
+
+* overall mismatch rate **0.350%**, limit 0.5% (trusted vLLM and SGLang
+  replays measured 0.30%-0.42%, so this sits inside the established band)
+* worst request of 50+ tokens **1.95%**, limit 10%
+* **zero** text failures: every streamed completion decoded exactly to
+  `decode(prompt + visible) - decode(prompt)`
+* zero replay errors; 26 of 40 requests were gate-eligible at 50+ tokens
+
+Evidence in `results/reference-verification.json`.

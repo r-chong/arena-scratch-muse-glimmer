@@ -129,6 +129,19 @@ def bench(engine_args: list[str] | None = None, workload: str = "mixed",
     return result
 
 
+@app.function(gpu=GPU, volumes=VOLUMES, timeout=3600, memory=131072, cpu=12.0)
+def profile(engine_args: list[str] | None = None):
+    """Micro-benchmark decode and prefill step costs."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    from scripts.run_profile import run
+
+    result = run(CHECKPOINT, engine_args or [])
+    cache.commit()
+    return result
+
+
 @app.function(gpu=GPU, volumes=VOLUMES, timeout=7200, memory=131072, cpu=12.0,
               image=reference_image)
 def reference_check(records: list[dict]):
@@ -169,6 +182,8 @@ def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
         result = smoke.remote(engine_args)
     elif action == "bench":
         result = bench.remote(engine_args, workload, rate, seconds, seed)
+    elif action == "profile":
+        result = profile.remote(engine_args)
     elif action == "capture":
         result = capture.remote(engine_args, count, seed)
     elif action == "reference":
