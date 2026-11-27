@@ -675,3 +675,28 @@ Two things were worth re-running rather than assuming:
   rejected". `results/grader-self-check.json`. This checks the grader, not
   this engine — but it means the numbers this arm reports and the ones the
   host computes come from a stack that behaves as documented.
+### 2026-11-27 16:10 UTC — **Agent** — all four scored cells now have a repeat
+
+The previous session measured run-to-run spread on one cell (high rate,
+speculation on) and carried a single replay for the other three. The fourth
+repeat finished after that session's last commit, so all four cells now have
+two replays of the identical build, flags, window, prompt pool and arrival
+seed. Means and ranges (r-geomean, lower is better):
+
+| cell | run 1 | run 2 | mean | range |
+| --- | --- | --- | --- | --- |
+| low 1.15, speculation off | 0.500 | 0.516 | **0.508** | 0.016 |
+| low 1.15, speculation on | 0.308 | 0.311 | **0.309** | 0.003 |
+| high 4.5, speculation off | 0.679 | 0.660 | **0.669** | 0.019 |
+| high 4.5, speculation on | 0.465 | 0.419 | **0.442** | 0.046 |
+
+Throughput repeats to under 0.5% in every cell and acceptance to under 0.6%.
+The spread is concentrated in the high-rate speculative cell, which is the one
+whose tail depends on where a 16k-token prefill lands relative to the drafting
+rounds.
+
+So the headline numbers to read are the means: speculation is **1.64x** better
+at the low rate (0.508 to 0.309) and **1.51x** at the high rate (0.669 to
+0.442) on this harness's per-request HLS ratio, both far outside the spread.
+`SUBMISSION.md` now reports means with the per-cell ranges instead of single
+replays.

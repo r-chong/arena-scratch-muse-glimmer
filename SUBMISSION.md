@@ -78,19 +78,21 @@ prompt pool (`results/bench60-{rate}-{off,spec}.json`):
 
 | | low 1.15 off | low 1.15 on | high 4.5 off | high 4.5 on |
 | --- | --- | --- | --- | --- |
-| r-geomean (lower is better) | 0.500 | **0.308** | 0.679 | **0.44** |
-| inside both targets | 98.8% | 98.8% | 84.4% | **90.6%** |
-| output tokens/s | 133.5 | 135.1 | 421.1 | **447.4** |
-| chat TPOT p50 | 22.3 ms | **11.5 ms** | 28.6 ms | **15.2 ms** |
-| function TPOT p50 | 22.1 ms | **5.5 ms** | 31.3 ms | **9.5 ms** |
-| math TPOT p50 | 23.1 ms | **4.5 ms** | 29.7 ms | **6.8 ms** |
-| long TTFT p95 | 1015 ms | 1104 ms | 2507 ms | 3877 ms |
+| r-geomean (lower is better) | 0.508 | **0.309** | 0.669 | **0.442** |
+| inside both targets | 98.8% | 98.8% | 84.8% | **90.6%** |
+| output tokens/s | 133.4 | **135.1** | 422.0 | **447.4** |
+| chat TPOT p50 | 22.8 ms | **11.5 ms** | 28.1 ms | **14.5 ms** |
+| function TPOT p50 | 22.6 ms | **5.5 ms** | 30.5 ms | **8.7 ms** |
+| math TPOT p50 | 23.6 ms | **4.4 ms** | 29.2 ms | **6.4 ms** |
+| long TPOT p50 | 24.1 ms | **7.6 ms** | 30.5 ms | **10.0 ms** |
+| long TTFT p95 | 1017 ms | 1106 ms | 2448 ms | 3877 ms |
 
-The high-rate speculation column is the mean of two identical replays; the
-other three are single replays. Repeating that cell put run-to-run spread at
-about ±0.03 in r-geomean and ±10% on the long category's tail, with throughput
-and acceptance stable to under 1%, so differences smaller than that in this
-table should not be read as real.
+Every cell is the **mean of two identical replays** of the same build, flags,
+window, prompt pool and arrival seed. Run-to-run range in r-geomean was 0.016,
+0.003, 0.019 and 0.046 for the four columns, and throughput and acceptance
+repeated to under 1%, so differences smaller than about 0.05 in this table
+should not be read as real. The speculation gain is 1.64x at the low rate and
+1.51x at the high rate, far outside that spread.
 
 Acceptance is 77% per draft token, so a verified block emits 4.2 tokens on
 average and cuts time per output token by 3x to 5x. On predictable text it is
