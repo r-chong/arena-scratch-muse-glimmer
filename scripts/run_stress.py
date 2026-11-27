@@ -61,7 +61,7 @@ async def _run(checkpoint, engine_args, kv_gib):
     import aiohttp
     from transformers import AutoTokenizer
 
-    from scripts.serve_local import Harness, options_from
+    from scripts.serve_local import Harness, options_from, spec_report
 
     started = time.time()
     timeline = []
@@ -127,6 +127,7 @@ async def _run(checkpoint, engine_args, kv_gib):
         log(f"12 concurrent 8k prompts: {report['checks']['concurrent_long']}")
 
     report["engine"] = dict(harness.engine.stats)
+    report["speculation"] = spec_report(harness)
     report["free_pages"] = {"full": harness.engine.cache.alloc_full.n_free,
                             "slide": harness.engine.cache.alloc_slide.n_free}
     report["timeline"] = timeline

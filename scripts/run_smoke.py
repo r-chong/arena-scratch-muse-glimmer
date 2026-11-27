@@ -21,7 +21,7 @@ def run(checkpoint: str, engine_args: list[str], debug: bool = False) -> dict:
 async def _run(checkpoint: str, engine_args: list[str], debug: bool) -> dict:
     from grader import Workload, replay
 
-    from scripts.serve_local import Harness, options_from
+    from scripts.serve_local import Harness, options_from, spec_report
 
     started = time.time()
     timeline = []
@@ -54,6 +54,7 @@ async def _run(checkpoint: str, engine_args: list[str], debug: bool) -> dict:
         "error": row.get("error"),
         "graph_buckets": list(harness.model.graph_buckets),
         "metrics": dict(harness.engine.stats),
+        "speculation": spec_report(harness),
     }
     if debug and not verdict["token_ids_match"]:
         verdict["first_divergence"] = _diverge(row.get("token_ids") or [],

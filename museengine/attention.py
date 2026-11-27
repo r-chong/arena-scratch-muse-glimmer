@@ -30,7 +30,7 @@ def _paged_attention_kernel(
     BLK_SEQ, BLK_T0, QO_INDPTR, KV_LEN, KV_PAGE_BASE,
     scale_log2,
     HQ: tl.constexpr, HKV: tl.constexpr, GROUP: tl.constexpr, D: tl.constexpr,
-    PAGE: tl.constexpr, WINDOW: tl.constexpr,
+    PAGE: tl.constexpr, WINDOW: tl.constexpr, CAUSAL: tl.constexpr,
     BLOCK_T: tl.constexpr, BLOCK_N: tl.constexpr,
 ):
     block = tl.program_id(0)
@@ -55,7 +55,12 @@ def _paged_attention_kernel(
 
     first_pos = kv_len - q_len + t0
     q_pos = first_pos + row_t
-    hi = tl.minimum(kv_len, first_pos + BLOCK_T)
+    if CAUSAL:
+        hi = tl.minimum(kv_len, first_pos + BLOCK_T)
+    else:
+        # The drafter's diffusion window attends bidirectionally, so every key
+        # in the sequence is a candidate regardless of the query position.
+        hi = kv_len
     if WINDOW > 0:
         lo = (tl.maximum(first_pos - (WINDOW - 1), 0) // BLOCK_N) * BLOCK_N
     else:
@@ -72,9 +77,14 @@ def _paged_attention_kernel(
         pages = tl.load(KV_INDICES + page_base + cols // PAGE, mask=in_range, other=0)
         kv_rows = pages.to(tl.int64) * (PAGE * HKV * D) \
             + (cols % PAGE).to(tl.int64) * (HKV * D) + kv_head * D
-        keep = in_range[None, :] & (cols[None, :] <= q_pos[:, None])
+        if CAUSAL:
+            keep = in_range[None, :] & (cols[None, :] <= q_pos[:, None])
+        else:
+            keep = in_range[None, :]
         if WINDOW > 0:
             keep = keep & (cols[None, :] > q_pos[:, None] - WINDOW)
+            if not CAUSAL:
+                keep = keep & (cols[None, :] < q_pos[:, None] + WINDOW)
 
         k = tl.load(K_POOL + kv_rows[:, None] + lanes[None, :],
                     mask=in_range[:, None], other=0.0)
@@ -120,7 +130,7 @@ def plan_blocks(q_lens: np.ndarray, block_t: int) -> tuple[np.ndarray, np.ndarra
 def paged_attention(q, out, k_pool, v_pool, kv_indices, blk_seq, blk_t0,
                     qo_indptr, kv_len, kv_page_base, *, sm_scale, window,
                     n_kv_heads, group, head_dim, page_size, block_t, block_n,
-                    num_warps=4, num_stages=2):
+                    causal=True, num_warps=4, num_stages=2):
     """Run paged attention for one layer.
 
     ``q`` and ``out`` are ``[tokens, n_q_heads, head_dim]``; the pools are
@@ -132,6 +142,7 @@ def paged_attention(q, out, k_pool, v_pool, kv_indices, blk_seq, blk_t0,
         blk_seq, blk_t0, qo_indptr, kv_len, kv_page_base,
         sm_scale * LOG2E,
         HQ=n_kv_heads * group, HKV=n_kv_heads, GROUP=group, D=head_dim,
-        PAGE=page_size, WINDOW=window, BLOCK_T=block_t, BLOCK_N=block_n,
+        PAGE=page_size, WINDOW=window, CAUSAL=causal,
+        BLOCK_T=block_t, BLOCK_N=block_n,
         num_warps=num_warps, num_stages=num_stages,
     )

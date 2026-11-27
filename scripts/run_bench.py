@@ -79,7 +79,7 @@ async def _run(checkpoint, engine_args, workload, rate, seconds, seed):
 
     from grader import Workload, replay
     from scripts.devprompts import build
-    from scripts.serve_local import Harness, options_from
+    from scripts.serve_local import Harness, options_from, spec_report
 
     started = time.time()
     timeline = []
@@ -141,6 +141,7 @@ async def _run(checkpoint, engine_args, workload, rate, seconds, seed):
         "engine_args": engine_args, "requests": len(rows), "errors": errors,
         "wall_seconds": round(wall, 2),
         "engine": dict(harness.engine.stats),
+        "speculation": spec_report(harness),
         "kv": harness.model.cache.describe(),
         "timeline": timeline,
     }

@@ -43,6 +43,12 @@ class Sequence:
     waited_steps: int = 0        # consecutive steps passed over while prefilling
     preemptions: int = 0
     first_token_at: float | None = None
+    spec_slot: int | None = None     # drafter cache slot, when speculating
+    n_spec: int = 0                  # unverified draft tokens appended to tokens
+    n_ingested: int = 0              # tokens whose hidden states reached the drafter
+    accepted: int = 0                # draft tokens accepted, for the hit rate
+    drafted: int = 0
+    last_draft: int = -1             # step number of this sequence's last block
 
     def __post_init__(self):
         self.tokens = list(self.prompt)
@@ -53,6 +59,17 @@ class Sequence:
         return len(self.tokens) - self.n_computed
 
     @property
+    def generating(self) -> bool:
+        """True once the whole prompt has been through the model."""
+        return self.n_computed >= self.n_prompt
+
+    def drop_drafts(self):
+        """Discard unverified draft tokens; they are not output."""
+        if self.n_spec:
+            del self.tokens[len(self.tokens) - self.n_spec:]
+            self.n_spec = 0
+
+    @property
     def done(self) -> bool:
         return self.finish_reason is not None
 
@@ -61,7 +78,7 @@ class Engine:
     def __init__(self, model, *, max_batch_tokens=640, prefill_tokens=512,
                  max_seqs=96, page_margin=24, min_prefill_chunk=128,
                  starve_steps=48, cuda_graphs=True, log=print, drafter=None,
-                 spec_tokens=0):
+                 spec_tokens=0, spec_max_batch=None, spec_reserve_prefill=True):
         self.model = model
         self.cache = model.cache
         self.page_size = model.page_size
@@ -75,7 +92,18 @@ class Engine:
         self.cuda_graphs = cuda_graphs
         self.log = log
         self.drafter = drafter
-        self.spec_tokens = spec_tokens
+        # How many tokens a drafted block proposes.  The drafter's block holds
+        # `block_size` slots including the anchor, so it can never propose more
+        # than `block_size - 1`; a smaller setting simply reads out fewer slots.
+        self.spec_tokens = min(spec_tokens, drafter.n_spec) if drafter else 0
+        self.spec_max_batch = (min(spec_max_batch or drafter.max_batch, drafter.max_batch)
+                               if drafter else 0)
+        self.spec_reserve_prefill = spec_reserve_prefill
+        self.capture_layers = drafter.target_layers if self.spec_tokens else ()
+        if self.spec_tokens:
+            model.set_capture_layers(self.capture_layers)
+        self.stats_spec = {"rounds": 0, "drafted": 0, "accepted": 0,
+                           "blocks": 0, "slot_misses": 0}
 
         self.waiting: list[Sequence] = []
         self.running: list[Sequence] = []
@@ -115,6 +143,9 @@ class Engine:
         self._idx_s_dev = torch.empty_like(self._idx_s_host, device=device)
         self._idx_f_np, self._idx_s_np = self._idx_f_host.numpy(), self._idx_s_host.numpy()
         self._out_host = torch.empty(max(max_seqs, width), dtype=torch.int64, pin_memory=True)
+        self._draft_host = torch.empty((max(self.spec_max_batch, 1),
+                                        max(self.spec_tokens, 1)),
+                                       dtype=torch.int64, pin_memory=True)
         # Padding rows for graph-captured decode steps attend to a reserved
         # page each pool keeps aside.  Their hidden states are identical and
         # never feed a real row, because every kernel here is row-local.
@@ -165,6 +196,12 @@ class Engine:
             seq.pages_slide.extend(self.cache.alloc_slide.alloc(need_slide))
         return True
 
+    def _release_slot(self, seq: Sequence):
+        if seq.spec_slot is not None and self.drafter is not None:
+            self.drafter.release(seq.spec_slot)
+        seq.spec_slot = None
+        seq.n_ingested = 0
+
     def _release(self, seq: Sequence):
         if seq.pages_full:
             self.cache.alloc_full.release(seq.pages_full)
@@ -179,6 +216,8 @@ class Engine:
             if seq.rid in protect:
                 continue
             self._release(seq)
+            self._release_slot(seq)
+            seq.drop_drafts()
             seq.n_computed = 0
             seq.preemptions += 1
             self.running.remove(seq)
@@ -195,6 +234,24 @@ class Engine:
         return full, slide
 
     # ------------------------------------------------------------ build step #
+    def _is_decode(self, seq: Sequence) -> bool:
+        """True when a sequence's pending tokens are a generation step.
+
+        Without speculation that is the single token just sampled.  With
+        speculation it is the anchor plus its drafted block, which is scheduled
+        as one unit: a block is verified whole or not at all.
+        """
+        return (seq.n_computed >= seq.n_prompt
+                and 1 <= seq.pending <= 1 + self.spec_tokens)
+
+    def _logit_rows(self, seq: Sequence, take: int) -> int:
+        """How many logit rows this member needs from the step."""
+        if seq.n_computed + take != len(seq.tokens):
+            return 0
+        # A drafted block needs the target's own token at every slot, so it can
+        # find the first mismatch and keep the token after it.
+        return take if seq.n_spec else 1
+
     def _select(self) -> list[tuple[Sequence, int]]:
         """Pick this step's members: every pending decode, then prompt chunks.
 
@@ -212,11 +269,11 @@ class Engine:
         prefill_left = self.prefill_tokens
 
         for seq in self.running:
-            if seq.pending == 1 and budget > 0:
-                members.append((seq, 1))
-                budget -= 1
+            if self._is_decode(seq) and seq.pending <= budget:
+                members.append((seq, seq.pending))
+                budget -= seq.pending
 
-        candidates = [(False, seq) for seq in self.running if seq.pending > 1]
+        candidates = [(False, seq) for seq in self.running if not self._is_decode(seq)]
         candidates += [(True, seq) for seq in self.waiting]
         candidates.sort(key=lambda item: (-(item[1].waited_steps // self.starve_steps),
                                           item[1].pending))
@@ -248,6 +305,10 @@ class Engine:
         for seq in admitted:
             self.waiting.remove(seq)
             self.running.append(seq)
+            if self.spec_tokens and seq.spec_slot is None:
+                seq.spec_slot = self.drafter.acquire()
+                if seq.spec_slot is None:
+                    self.stats_spec["slot_misses"] += 1
         for _is_new, seq in candidates:
             seq.waited_steps = 0 if id(seq) in served else seq.waited_steps + 1
         return members
@@ -272,6 +333,9 @@ class Engine:
             # wedging the loop.
             if kept or self.running != [seq]:
                 if seq in self.running:
+                    # Deferred, not preempted: the cache it already holds stays
+                    # valid, so only the unverified drafts are discarded.
+                    seq.drop_drafts()
                     self.running.remove(seq)
                     self.waiting.insert(0, seq)
             else:
@@ -307,7 +371,9 @@ class Engine:
         positions = self._view("positions", total)
         slots_f = self._view("slots_f", total)
         slots_s = self._view("slots_s", total)
-        rows = self._view("rows", batch)
+        # A verified block needs a logit row per block slot, so the row count
+        # is bounded by the step's tokens, not by its sequences.
+        rows = self._view("rows", total)
         qo = self._view("qo", batch + 1)
         base_f = self._view("base_f", batch + 1)
         base_s = self._view("base_s", batch + 1)
@@ -343,9 +409,12 @@ class Engine:
                 len_s[order] = end - seq.slide_base_block * page
                 off_f += n_full
                 off_s += n_slide
-                if end == len(seq.tokens):
+                n_logits = self._logit_rows(seq, take)
+                if n_logits == 1:
                     rows[n_rows] = cursor + take - 1
-                    n_rows += 1
+                elif n_logits > 1:
+                    rows[n_rows:n_rows + n_logits] = np.arange(cursor, cursor + n_logits)
+                n_rows += n_logits
                 seq.scheduled = take
                 cursor += take
             else:
@@ -409,7 +478,8 @@ class Engine:
         if self.max_seqs not in buckets:
             buckets.append(self.max_seqs)
         self.model.capture_decode_graphs(
-            lambda size: self._encode([], pad_to=size), buckets, log=self.log)
+            lambda size: self._encode([], pad_to=size), buckets, log=self.log,
+            capture=self.capture_layers)
 
     # ------------------------------------------------------------------ loop #
     async def run(self):
@@ -425,13 +495,12 @@ class Engine:
                     await asyncio.sleep(0.002)
                 continue
             started = time.perf_counter()
-            produced = sum(1 for seq, take in members
-                           if seq.n_computed + take == len(seq.tokens))
+            produced = sum(self._logit_rows(seq, take) for seq, take in members)
             try:
                 if step.padded_to is not None:
                     new_tokens = self.model.replay(step.padded_to)[:produced]
                 else:
-                    new_tokens, _ = self.model.forward(step)
+                    new_tokens, _ = self.model.forward(step, self.capture_layers)
                 host = self._out_host[:produced]
                 host.copy_(new_tokens, non_blocking=True)
                 event = torch.cuda.Event()
@@ -451,42 +520,212 @@ class Engine:
             self.stats["step_seconds"] += time.perf_counter() - started
             self.stats["steps"] += 1
             self._commit(members, sampled)
+            if self.spec_tokens:
+                await self.speculate_async()
 
     def _commit(self, members, sampled: list[int]):
         now = time.perf_counter()
-        cursor = 0
+        row = 0          # index into the step's token rows
+        cursor = 0       # index into the step's logit rows
         prefill = decode = 0
+        ingest: list[tuple[int, int, int, int]] = []   # slot, row, count, position
         for seq, take in members:
-            produced = seq.n_computed + take == len(seq.tokens)
-            seq.n_computed += take
-            if take == 1:
-                decode += 1
+            n_logits = self._logit_rows(seq, take)
+            start = seq.n_computed
+            if seq.n_spec:
+                confirmed = self._accept(seq, sampled[cursor:cursor + n_logits], now)
+                decode += confirmed
             else:
-                prefill += take
-            if not produced:
-                continue
-            token = int(sampled[cursor])
-            cursor += 1
-            seq.output.append(token)
-            seq.tokens.append(token)
-            if seq.first_token_at is None:
-                seq.first_token_at = now
-            if token in seq.stop_ids:
-                seq.finish_reason = "stop"
-            elif len(seq.output) >= seq.max_tokens:
-                seq.finish_reason = "length"
-            if seq.queue is not None:
-                seq.queue.put_nowait((token, seq.finish_reason))
+                seq.n_computed += take
+                if take == 1:
+                    decode += 1
+                else:
+                    prefill += take
+                confirmed = take
+                if n_logits:
+                    self._emit(seq, int(sampled[cursor]), now)
+            # Hidden states of confirmed tokens are the drafter's whole view of
+            # the prefix, so they are handed over in the same order the model
+            # produced them.  Prompt tokens older than the drafter's window can
+            # never be inside it again, so they are skipped.
+            if seq.spec_slot is not None and confirmed:
+                skip = max(0, (seq.n_prompt - self.drafter.max_ctx) - start)
+                if skip < confirmed:
+                    ingest.append((seq.spec_slot, row + skip,
+                                   confirmed - skip, start + skip))
+            row += take
+            cursor += n_logits
         self.stats["prefill_tokens"] += prefill
         self.stats["decode_tokens"] += decode
         self.stats["max_running"] = max(self.stats["max_running"], len(self.running))
+        if ingest:
+            self._ingest(ingest)
         for seq in [s for s in self.running if s.done]:
             self._release(seq)
+            self._release_slot(seq)
             self.running.remove(seq)
             self.stats["finished"] += 1
         self._wakeup.set()
 
+    def _emit(self, seq: Sequence, token: int, now: float) -> bool:
+        """Append one token to a sequence and stream it.  True if it finished."""
+        seq.output.append(token)
+        seq.tokens.append(token)
+        if seq.first_token_at is None:
+            seq.first_token_at = now
+        if token in seq.stop_ids:
+            seq.finish_reason = "stop"
+        elif len(seq.output) >= seq.max_tokens:
+            seq.finish_reason = "length"
+        if seq.queue is not None:
+            seq.queue.put_nowait((token, seq.finish_reason))
+        return seq.done
+
+    def _accept(self, seq: Sequence, chosen: list[int], now: float) -> int:
+        """Resolve a verified draft block.
+
+        ``chosen`` is the target's own greedy token at each slot of the block.
+        Slot ``j`` is the token that follows the block's ``j``-th input token,
+        so draft token ``j`` is kept only if it equals ``chosen[j]``, and the
+        token after the first mismatch is still correct because it came from a
+        prefix the target itself produced.  Every token this emits is the
+        target's, never the drafter's, so the output stays the greedy output.
+        """
+        drafts = seq.tokens[seq.n_computed + 1:]
+        matched = 0
+        for draft, pick in zip(drafts, chosen):
+            if draft != int(pick):
+                break
+            matched += 1
+        # Keep the anchor, drop the drafts, then append what the target chose.
+        del seq.tokens[seq.n_computed + 1:]
+        seq.n_spec = 0
+        seq.n_computed += matched + 1
+        seq.drafted += len(drafts)
+        seq.accepted += matched
+        self.stats_spec["blocks"] += 1
+        self.stats_spec["drafted"] += len(drafts)
+        self.stats_spec["accepted"] += matched
+        for token in chosen[:matched + 1]:
+            if self._emit(seq, int(token), now):
+                break
+        # A stop token can cut the block short, in which case the sequence is
+        # already finished and nothing more is scheduled for it.
+        seq.n_computed = min(seq.n_computed, len(seq.tokens))
+        return matched + 1
+
+    def _ingest(self, requests: list[tuple[int, int, int, int]]):
+        """Hand confirmed hidden states to the drafter's context cache."""
+        self.drafter.ingest([
+            (slot, self.model.captured_rows(row, count),
+             np.arange(position, position + count))
+            for slot, row, count, position in requests])
+
+    def _spec_capacity(self) -> int:
+        """How many blocks fit in the token budget prefill is not claiming.
+
+        A drafted block costs its step ``spec_tokens`` tokens beyond the one
+        the sequence would have decoded anyway.  Speculation is a latency
+        optimization for capacity the GPU is not already using, so it is sized
+        from what is left after every pending decode and the prefill budget --
+        otherwise a drafted block shrinks the prompt chunk that shares its step
+        and pushes time to first token out, which is the one thing it must not
+        do.
+        """
+        if not self.spec_reserve_prefill:
+            return self.spec_max_batch
+        decodes = prefill = 0
+        for seq in self.running:
+            if seq.done:
+                continue
+            if self._is_decode(seq):
+                decodes += 1
+            else:
+                prefill += seq.pending
+        for seq in self.waiting:
+            prefill += seq.pending
+        spare = (self.max_batch_tokens - decodes
+                 - min(prefill, self.prefill_tokens))
+        return max(0, spare // self.spec_tokens)
+
+    def _draft_candidates(self):
+        """Sequences ready for a drafted block."""
+        limit = min(self.spec_max_batch, self._spec_capacity())
+        if limit <= 0:
+            self.stats_spec["squeezed"] = self.stats_spec.get("squeezed", 0) + 1
+            return []
+        # Oldest draft first, so a capacity limit rotates through the running
+        # set instead of always favouring whoever was admitted earliest.
+        ready = []
+        for seq in sorted(self.running, key=lambda s: s.last_draft):
+            if seq.done or seq.n_spec or not seq.generating or seq.pending != 1:
+                continue
+            if seq.spec_slot is None:
+                continue
+            anchor_pos = len(seq.tokens) - 1
+            if (int(self.drafter.base_pos[seq.spec_slot])
+                    + int(self.drafter.ctx_len[seq.spec_slot])) != anchor_pos:
+                # The drafter's view of this sequence is not up to date, so it
+                # decodes one token the ordinary way and catches up next step.
+                self.stats_spec["desync"] = self.stats_spec.get("desync", 0) + 1
+                continue
+            if seq.max_tokens - len(seq.output) <= 1:
+                continue
+            ready.append((seq, anchor_pos))
+            if len(ready) >= limit:
+                break
+        return ready
+
+    def _apply_drafts(self, ready, blocks):
+        for (seq, _pos), drafts in zip(ready, blocks):
+            keep = min(self.spec_tokens, seq.max_tokens - len(seq.output) - 1)
+            if keep <= 0:
+                continue
+            seq.tokens.extend(int(token) for token in drafts[:keep])
+            seq.n_spec = keep
+            seq.last_draft = self.stats["steps"]
+        self.stats_spec["rounds"] += 1
+
+    def speculate(self):
+        """Draft a block for every ready sequence (synchronous)."""
+        ready = self._draft_candidates()
+        if not ready:
+            return
+        blocks = self.drafter.draft([(seq.spec_slot, seq.tokens[-1], pos)
+                                     for seq, pos in ready])
+        self._apply_drafts(ready, blocks.tolist())
+
+    async def speculate_async(self):
+        """Draft blocks, yielding to the event loop while the GPU works.
+
+        A drafting round is a few milliseconds of GPU time.  Blocking the loop
+        on it would stall every open SSE stream for that long, so the copy back
+        is awaited the same way the step's own sampled tokens are.
+        """
+        ready = self._draft_candidates()
+        if not ready:
+            return
+        try:
+            blocks = self.drafter.draft([(seq.spec_slot, seq.tokens[-1], pos)
+                                         for seq, pos in ready])
+            host = self._draft_host[:blocks.shape[0], :blocks.shape[1]]
+            host.copy_(blocks, non_blocking=True)
+            event = torch.cuda.Event()
+            event.record()
+            while not event.query():
+                await asyncio.sleep(0)
+        except Exception as exc:
+            # Drafting is an optimization: if it fails, the sequences it was
+            # for decode normally instead of failing.
+            self.stats_spec["failed_rounds"] = self.stats_spec.get("failed_rounds", 0) + 1
+            self.log(f"drafting failed ({type(exc).__name__}: {exc}); "
+                     f"{len(ready)} sequences fall back to plain decoding")
+            return
+        self._apply_drafts(ready, host.tolist())
+
     def abort(self, seq: Sequence):
+        self._release_slot(seq)
+        seq.drop_drafts()
         if seq in self.running:
             self._release(seq)
             self.running.remove(seq)

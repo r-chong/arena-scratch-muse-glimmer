@@ -27,11 +27,13 @@ def _drive(engine, log, prompt_len: int, batch: int, steps: int, label: str):
         step, members = engine.build_step()
         if step is None:
             break
-        tokens, _ = engine.model.forward(step)
+        tokens, _ = engine.model.forward(step, engine.capture_layers)
         host = engine._out_host[:tokens.numel()]
         host.copy_(tokens, non_blocking=False)
         torch.cuda.synchronize(engine.model.device)
         engine._commit(members, host.tolist())
+        if engine.spec_tokens:
+            engine.speculate()
         done += 1
     for seq in list(seqs):
         engine.abort(seq)
@@ -52,6 +54,15 @@ def warm_up(model, engine, log=print):
         if batch < 1:
             continue
         _drive(engine, log, prompt_len=9, batch=batch, steps=2, label=f"decode{batch}")
+    if engine.spec_tokens:
+        # Drafting and block verification have their own kernel shapes; drive
+        # enough steps that every drafted block is also verified.
+        for batch in sorted({1, 2, min(8, engine.spec_max_batch),
+                             engine.spec_max_batch} - {0}):
+            _drive(engine, log, prompt_len=11, batch=batch, steps=6,
+                   label=f"spec{batch}")
+        engine.stats_spec.update({"rounds": 0, "drafted": 0, "accepted": 0,
+                                  "blocks": 0, "slot_misses": 0})
     engine.stats.update({"steps": 0, "prefill_tokens": 0, "decode_tokens": 0,
                          "preemptions": 0, "requests": 0, "finished": 0,
                          "step_seconds": 0.0, "max_running": 0})

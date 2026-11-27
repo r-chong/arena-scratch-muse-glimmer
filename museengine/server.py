@@ -62,6 +62,15 @@ class Server:
         stats["free_slide_pages"] = self.engine.cache.alloc_slide.n_free
         if stats["steps"]:
             stats["mean_step_ms"] = round(1000 * stats["step_seconds"] / stats["steps"], 3)
+        if self.engine.spec_tokens:
+            spec = dict(self.engine.stats_spec)
+            if spec["drafted"]:
+                spec["acceptance"] = round(spec["accepted"] / spec["drafted"], 4)
+            if spec["blocks"]:
+                spec["tokens_per_block"] = round(
+                    1 + spec["accepted"] / spec["blocks"], 3)
+            spec["free_slots"] = self.engine.drafter.slots.n_free
+            stats["speculation"] = spec
         return web.json_response(stats)
 
     async def models(self, _request):
@@ -208,6 +217,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--speculation", choices=("off", "on"), default="off")
     parser.add_argument("--drafter", default=None, help="DFlash assistant checkpoint directory")
     parser.add_argument("--num-speculative-tokens", type=int, default=15)
+    parser.add_argument("--spec-slots", type=int, default=16,
+                        help="sequences that can hold a drafter context cache at once")
+    parser.add_argument("--spec-max-batch", type=int, default=None,
+                        help="most blocks drafted in one round (defaults to --spec-slots)")
+    parser.add_argument("--spec-reserve-prefill", choices=("off", "on"), default="on",
+                        help="draft only with token budget prefill is not using")
     parser.add_argument("--prefix-cache", choices=("off", "on"), default="off")
     parser.add_argument("--warmup", choices=("off", "on"), default="on")
     parser.add_argument("--cuda-graphs", choices=("off", "on"), default="on")
@@ -225,40 +240,55 @@ def main(argv=None):
         raise SystemExit(
             "this build has no cross-request prefix reuse; launch with --prefix-cache off. "
             "Within-request KV caching is always on.")
-    speculating = False
-    if args.speculation == "on":
+    speculating = args.speculation == "on"
+    if speculating:
         if not args.drafter:
             raise SystemExit("--speculation on requires --drafter")
         if not Path(args.drafter).is_dir():
             raise SystemExit(f"drafter checkpoint not found: {args.drafter}")
+        if args.num_speculative_tokens < 1:
+            raise SystemExit("--num-speculative-tokens must be at least 1 "
+                             "with --speculation on")
 
     from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(args.model, local_files_only=True,
                                               trust_remote_code=False)
     log("tokenizer ready")
+    spec_batch = min(args.spec_max_batch or args.spec_slots, args.spec_slots)
+    reserve_gib = 1.0
+    if speculating:
+        from .config import DrafterConfig, MuseConfig
+        from .drafter import estimate_bytes
+
+        reserve_gib = 1.0 + estimate_bytes(
+            DrafterConfig.from_checkpoint(args.drafter), args.spec_slots, spec_batch,
+            MuseConfig.from_checkpoint(args.model).vocab_size) / 2 ** 30
+        log(f"reserving {reserve_gib:.2f} GiB outside the KV cache for the drafter")
+    # Verifying a block needs one logit row per block slot, so a speculating
+    # step asks for many more rows than a plain decode step.
+    logit_rows = max(args.max_seqs, spec_batch * 16 + args.max_seqs) if speculating \
+        else args.max_seqs
     model = MuseModel(args.model, args.device, page_size=args.page_size,
                       max_batch_tokens=args.max_batch_tokens, max_seqs=args.max_seqs,
                       kv_fraction=args.kv_fraction, kv_gib=args.kv_gib,
-                      max_total_len=2 * args.max_model_len + 64, log=log)
+                      max_logit_rows=min(logit_rows, args.max_batch_tokens),
+                      max_total_len=2 * args.max_model_len + 64, log=log,
+                      reserve_gib=reserve_gib)
     drafter = None
-    if args.speculation == "on":
-        # Deliberate and recorded in DECISIONS.md: this build implements no
-        # speculative decoding, so `--speculation on` serves the same verified
-        # engine as `--speculation off`.  Starting anyway is the better of the
-        # two options available, because refusing to start would leave the
-        # speculation-on conditions with no trace at all rather than a valid,
-        # if unaccelerated, one.
-        log("WARNING: speculative decoding is NOT implemented in this build.")
-        log(f"WARNING: --drafter {args.drafter} is validated but unused; "
-            f"--num-speculative-tokens {args.num_speculative_tokens} has no effect.")
-        log("WARNING: this process serves the identical engine to --speculation off.")
+    if speculating:
+        from .drafter import Drafter
+
+        drafter = Drafter(args.drafter, model, slots=args.spec_slots,
+                          max_batch=spec_batch, log=log)
     engine = Engine(model, max_batch_tokens=args.max_batch_tokens,
                     prefill_tokens=args.prefill_tokens, max_seqs=args.max_seqs,
                     min_prefill_chunk=args.min_prefill_chunk,
                     cuda_graphs=args.cuda_graphs == "on",
                     log=log, drafter=drafter,
-                    spec_tokens=args.num_speculative_tokens if drafter else 0)
+                    spec_tokens=args.num_speculative_tokens if drafter else 0,
+                    spec_max_batch=spec_batch,
+                    spec_reserve_prefill=args.spec_reserve_prefill == "on")
     if args.warmup == "on":
         from .warmup import warm_up
 
@@ -267,9 +297,11 @@ def main(argv=None):
     server = Server(engine, tokenizer, model_name=args.served_model_name,
                     max_model_len=args.max_model_len, log=log)
     log(f"serving {args.served_model_name} on {args.host}:{args.port} "
-        f"(speculation flag {args.speculation}, speculation active "
-        f"{str(speculating).lower()}, cross-request prefix reuse off, "
-        f"cuda graphs {args.cuda_graphs})")
+        f"(speculation {args.speculation}"
+        + (f", DFlash block {engine.spec_tokens + 1} reading "
+           f"{engine.spec_tokens} draft tokens, {args.spec_slots} slots"
+           if engine.spec_tokens else "")
+        + f", cross-request prefix reuse off, cuda graphs {args.cuda_graphs})")
     web.run_app(server.build_app(), host=args.host, port=args.port,
                 print=None, access_log=None, shutdown_timeout=5.0)
 

@@ -24,7 +24,7 @@ async def _run(checkpoint, engine_args, count, seed):
     from transformers import AutoTokenizer
 
     from scripts.devprompts import build, digest
-    from scripts.serve_local import Harness, options_from
+    from scripts.serve_local import Harness, options_from, spec_report
 
     started = time.time()
     timeline = []
@@ -81,4 +81,5 @@ async def _run(checkpoint, engine_args, count, seed):
             "output_lengths": {"min": lengths[0], "median": lengths[len(lengths) // 2],
                                "max": lengths[-1],
                                "ge50": sum(1 for v in lengths if v >= 50)},
-            "engine": dict(harness.engine.stats)}
+            "engine": dict(harness.engine.stats),
+            "speculation": spec_report(harness)}

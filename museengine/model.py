@@ -53,7 +53,7 @@ class MuseModel:
     def __init__(self, checkpoint, device="cuda:0", *, page_size=64,
                  max_batch_tokens=640, max_seqs=96, kv_fraction=0.90,
                  kv_gib=None, block_n=128, prefill_block_t=4, max_logit_rows=None,
-                 max_total_len=32768, log=print):
+                 max_total_len=32768, reserve_gib=1.0, log=print):
         self.device = torch.device(device)
         torch.set_grad_enabled(False)
         torch.cuda.set_device(self.device)
@@ -83,6 +83,7 @@ class MuseModel:
 
         self._build_rope_tables(max_total_len)
         self._build_buffers()
+        self.reserve_gib = reserve_gib
         self._build_cache(kv_fraction, kv_gib)
 
     # ----------------------------------------------------------------- setup #
@@ -118,6 +119,8 @@ class MuseModel:
         self.rows_buf = torch.empty((self.max_logit_rows, cfg.hidden_size), **kw)
         self.graphs: dict[int, tuple] = {}
         self.graph_buckets: tuple[int, ...] = ()
+        self.capture_layers: tuple[int, ...] = ()
+        self.capture_buf = None
         self.gate_offset = cfg.q_dim + 2 * cfg.kv_dim
         # Transposed views so every projection is a TN GEMM with no copies.
         self.wt = [{"qkvg": layer.qkvg.t(), "o": layer.o.t(),
@@ -125,10 +128,36 @@ class MuseModel:
                    for layer in self.weights.layers]
         self.lm_head_t = self.weights.lm_head.t()
 
+    def set_capture_layers(self, layers):
+        """Reserve a fixed buffer for hidden states the drafter consumes.
+
+        The rows are laid out ``[token, layer, hidden]`` so that one sequence's
+        confirmed tokens are a contiguous slice that reshapes straight into the
+        ``[tokens, hidden * len(layers)]`` matrix the drafter's encoder wants --
+        no gather, no transpose.  A fixed buffer also means a CUDA-graphed
+        decode step can fill it, which it must, since a sequence that decodes
+        without speculating still has to keep the drafter's context in step.
+        """
+        self.capture_layers = tuple(layers)
+        if not layers:
+            self.capture_buf = None
+            return
+        self.capture_buf = torch.empty(
+            (self.max_batch_tokens, len(self.capture_layers), self.cfg.hidden_size),
+            dtype=torch.bfloat16, device=self.device)
+        self.capture_slot = {layer: i for i, layer in enumerate(self.capture_layers)}
+
+    def captured_rows(self, first: int, count: int):
+        """The captured states of ``count`` consecutive step rows."""
+        return self.capture_buf[first:first + count].view(count, -1)
+
     def _build_cache(self, kv_fraction, kv_gib):
         cfg = self.cfg
         free, total = torch.cuda.mem_get_info(self.device)
-        reserve = 1 << 30
+        # Headroom the KV planner must not touch: cuBLAS workspaces, the
+        # drafter's weights and context cache when speculation is on, and the
+        # allocator slack a long-running server needs.
+        reserve = int(self.reserve_gib * 2 ** 30)
         budget = int(kv_gib * 2 ** 30) if kv_gib is not None else int(free * kv_fraction)
         pages_full, pages_slide = plan_pool_sizes(
             budget, self.page_size, len(cfg.full_layers), len(cfg.sliding_layers),
@@ -204,7 +233,8 @@ class MuseModel:
             kernels.norm_add_norm(delta, hidden, layer.post_ff_norm, cfg.post_norm_eps,
                                   next_weight, next_eps, centered_b=centered, out=hidden_n)
             if index in capture:
-                captured[index] = hidden.clone()
+                self.capture_buf[:n, self.capture_slot[index]].copy_(hidden)
+                captured[index] = self.capture_buf[:n, self.capture_slot[index]]
         return hidden_n, captured
 
     def forward(self, step: StepInput, capture: tuple[int, ...] = ()):
@@ -218,7 +248,7 @@ class MuseModel:
         return logits.argmax(dim=-1, keepdim=False), captured
 
     # ---------------------------------------------------------- CUDA graphs #
-    def capture_decode_graphs(self, make_step, buckets, log=None):
+    def capture_decode_graphs(self, make_step, buckets, log=None, capture=()):
         """Record one graph per padded decode batch size.
 
         A batch-1 decode step issues ~630 kernels to read 55.8 GiB of weights;
@@ -240,12 +270,12 @@ class MuseModel:
             side.wait_stream(torch.cuda.current_stream(self.device))
             with torch.cuda.stream(side):
                 for _ in range(3):
-                    self.forward(step)
+                    self.forward(step, capture)
             torch.cuda.current_stream(self.device).wait_stream(side)
             torch.cuda.synchronize(self.device)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph):
-                sampled, _ = self.forward(step)
+                sampled, _ = self.forward(step, capture)
             self.graphs[size] = (graph, sampled)
             recorded.append(size)
         self.graph_buckets = tuple(recorded)

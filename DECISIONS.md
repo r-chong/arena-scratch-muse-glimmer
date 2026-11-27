@@ -271,3 +271,70 @@ Also hardened the engine loop: a failing step now fails only its own
 sequences and logs, instead of propagating out of the scheduler task and
 leaving every other in-flight request hanging. A sequence larger than the whole
 cache is failed explicitly rather than retried forever.
+
+### 2026-11-27 09:20 UTC — **Agent** — DFlash speculation implemented
+
+The brief scores two launch configurations, and the earlier state of this arm
+served the same engine for both. Speculation is now implemented for real.
+
+**What DFlash is.** It is not a small autoregressive model. The pinned
+assistant (`meta-models/Muse-Glimmer-30B-assistant`) is a 5-layer, 2.6 B
+parameter block-diffusion drafter that proposes a whole block in one forward
+pass. Its contract, read off the pinned `transformers`
+`MuseGlimmerAssistantModel` and `DFlashTokenCandidateGenerator` (allowed as a
+read-only test reference; none of it is imported in the serving path):
+
+* It never sees prefix token ids. Its view of the prefix is the **target's own
+  post-residual hidden states** at `target_layer_ids`, concatenated across
+  those layers and projected by `encoder.fc` + `output_norm_enc`.
+* `target_layer_ids = [1, 13, 25, 37, 49]` index **decoder layers**, not the
+  usual `hidden_states` tuple. When `output_hidden_states` is a list,
+  `transformers` does not prepend the embedding output
+  (`utils/output_capturing.py`), so index `i` is the output of layer `i`.
+  Reading these as tuple indices would have captured layers 0/12/24/36/48.
+* The block is `[embed(anchor), embed(mask_token) * 15]` taken from the
+  target's embedding table with the target's **embedding normalization
+  bypassed** (`_get_noise_embeds`).
+* Inside a layer, queries come from the block alone; keys and values come from
+  `concat(encoded_context, block)`. The context keys and values are projected
+  straight from the encoder output and **do not** pass through the layer's
+  input norm. The block attends **bidirectionally** within a symmetric
+  distance of 2048 (`abs(q_idx - kv_idx) <= sliding_window`), not causally.
+* Slots 1..15 go through the **target's** `lm_head`; slot 0 is discarded.
+
+**How it lands in this engine.** Verification needed almost no new machinery,
+because a sequence with `k` pending tokens was already just a `k`-token causal
+chunk. A drafted block is appended to the sequence's tokens and verified as a
+16-token chunk that asks for a logit row per slot. Rollback is free: this
+engine never truncates KV, it tracks `n_computed`, so rejected entries are
+simply overwritten by the next step.
+
+New pieces:
+
+* `museengine/drafter.py`: the drafter forward, its context cache, and the
+  encoder. One contiguous slab per sequence, so slab index is always
+  `base_pos + i` and every query-key distance in the slab is the real token
+  distance. The block's keys and values sit immediately after the context in
+  the same slab, which is exactly the reference's "append then evict", and lets
+  one paged-attention call cover context and block together with one page per
+  sequence.
+* `attention.py` grew a `CAUSAL` flag for the bidirectional diffusion window.
+* `model.py` captures the five layers into a fixed `[token, layer, hidden]`
+  buffer, so one sequence's confirmed tokens reshape straight into the matrix
+  the encoder wants with no gather, and a CUDA-graphed decode step can fill it
+  — which it must, because a sequence that decodes without speculating still
+  has to keep the drafter's context in step.
+* `scheduler.py` gained block selection, acceptance, context hand-off and an
+  async drafting round. Drafting awaits its copy-back the same way the step's
+  own tokens do, so a few milliseconds of drafter GPU time does not stall 30
+  open SSE streams.
+
+**Emitted tokens are always the target's.** Acceptance keeps the target's own
+greedy token at every slot up to the first mismatch, plus the token after it
+(which is correct because it came from a prefix the target itself produced).
+The drafter's tokens are only ever a filter, so the served output is the greedy
+output up to BF16 rounding, exactly as the protocol describes.
+
+Context older than the drafter's 2048 window is dropped, and prompt tokens
+that can never re-enter it are never ingested at all, so drafter prefill is
+bounded at ~2048 tokens however long the prompt is.

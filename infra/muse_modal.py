@@ -58,7 +58,8 @@ def with_sources(built):
             .add_local_dir("/arm/museengine", "/root/museengine")
             .add_local_dir("/shared/bench/muse_grader", "/root/muse_grader")
             .add_local_dir("/shared/fixtures", "/root/fixtures")
-            .add_local_dir("/arm/scripts", "/root/scripts"))
+            .add_local_dir("/arm/scripts", "/root/scripts")
+            .add_local_dir("/arm/infra", "/root/infra"))
 
 
 image = with_sources(base)
@@ -129,6 +130,42 @@ def bench(engine_args: list[str] | None = None, workload: str = "mixed",
     return result
 
 
+@app.function(volumes=VOLUMES, timeout=1800, memory=16384, cpu=4.0)
+def inspect_drafter(source: str = ""):
+    """CPU-only: dump the drafter checkpoint layout and reference sources."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    from infra.inspect_drafter import inspect, dump_source
+
+    from infra.inspect_drafter import dump_files, grep_tree
+
+    from infra.inspect_drafter import extract
+
+    if source.startswith("extract:"):
+        return extract(source[8:])
+    if source.startswith("grep:"):
+        return grep_tree(source[5:])
+    if source.startswith("files:"):
+        return dump_files(source[6:].split(","))
+    if source:
+        return {"source": source, "text": dump_source(source)}
+    return inspect(DRAFTER, CHECKPOINT)
+
+
+@app.function(gpu=GPU, volumes=VOLUMES, timeout=5400, memory=131072, cpu=12.0)
+def launch_check(extra: list[str] | None = None):
+    """Run the committed launch commands as subprocesses and grade them."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    from scripts.run_launch import run
+
+    result = run(CHECKPOINT, DRAFTER, extra or [])
+    cache.commit()
+    return result
+
+
 @app.function(gpu=GPU, volumes=VOLUMES, timeout=5400, memory=131072, cpu=12.0)
 def stress(engine_args: list[str] | None = None, kv_gib: float | None = None):
     """Exercise maximum-length prompts, long generations and KV exhaustion."""
@@ -190,12 +227,21 @@ def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
     import pathlib
 
     engine_args = args.split() if args else []
+    # `--spec` is shorthand for the pinned drafter at its pinned draft length,
+    # so every action can be run in either configuration.
+    if "--spec" in engine_args:
+        at = engine_args.index("--spec")
+        engine_args[at:at + 1] = ["--drafter", DRAFTER, "--num-speculative-tokens", "15"]
     if action == "environment_report":
         result = environment_report.remote()
     elif action == "smoke":
         result = smoke.remote(engine_args)
     elif action == "bench":
         result = bench.remote(engine_args, workload, rate, seconds, seed)
+    elif action == "inspect":
+        result = inspect_drafter.remote(args)
+    elif action == "launch":
+        result = launch_check.remote(engine_args)
     elif action == "stress":
         result = stress.remote(engine_args, kv_gib if kv_gib > 0 else None)
     elif action == "profile":

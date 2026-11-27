@@ -21,7 +21,7 @@ python -m museengine.server --model "$CHECKPOINT" --port 8000 \
     --speculation off --prefix-cache off
 ```
 
-### Configuration B — speculation on
+### Configuration B — speculation on (official DFlash drafter)
 
 ```
 python -m museengine.server --model "$CHECKPOINT" --port 8000 \
@@ -37,22 +37,52 @@ about 30 s on a warm page cache, dominated by reading 51.96 GiB of weights.
 `GET /health` returns 200 once the server is listening; `GET /metrics` reports
 scheduler counters.
 
-## Speculative decoding: not implemented
+## Speculative decoding
 
-**Configuration B serves the identical engine to configuration A.** No
-speculative decoding of any kind is implemented in this build. The flag is
-accepted, `--drafter` is validated as an existing directory, and the server
-prints three `WARNING` lines at startup saying so.
+Configuration B runs the official DFlash drafter pinned in
+`/shared/experiment.toml`, with the pinned draft length of 15. It is
+implemented from scratch in `museengine/drafter.py` against the drafter's
+contract; the reference assistant model is used only as a test oracle and is
+never imported in the serving path.
 
-Why it is still a runnable command rather than an error: a server that refuses
-to start would leave both speculation-on conditions with no trace and no score
-at all, whereas this serves a correct, measured engine. Expect configuration B
-to score like configuration A, and expect the grader's speculation parity
-diagnostic to report zero differing requests between the on and off traces,
-because the two runs are the same code on the same inputs.
+DFlash is a block-diffusion drafter, not a small autoregressive model. One
+forward pass proposes the whole block:
 
-The reasoning behind not building it, and what it would have taken, is in
-`DECISIONS.md`.
+* The drafter never sees prefix token ids. Its view of the prefix is the
+  target's own post-residual hidden states at decoder layers 1, 13, 25, 37 and
+  49, concatenated and projected by `encoder.fc` + `output_norm_enc`.
+* The block it denoises is `[embed(anchor), embed(mask_token) * 15]`, taken
+  from the target's embedding table with the target's embedding normalization
+  bypassed.
+* Queries come from the block; keys and values come from
+  `concat(encoded_context, block)`, and the block attends **bidirectionally**
+  within a symmetric distance of 2048.
+* Slots 1..15 are read out through the target's `lm_head`.
+
+The target then verifies the block as a single 16-token causal chunk and keeps
+its own greedy token at every slot up to the first mismatch, plus the token
+after it. **Every token the server emits is the target's, never the
+drafter's**, so the output is the greedy output up to BF16 rounding — which is
+what the protocol expects, and why the same correctness gate applies with
+speculation on and off.
+
+Measured on the development replay: **76% per-token acceptance**, 4.1 to 4.2
+tokens emitted per verified block, which cuts time per output token by 3x to
+5x depending on category (see `results/bench-*-spec.json`).
+
+### Speculation-specific flags
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--num-speculative-tokens` | 15 | draft tokens read out of the block; the drafter's block holds 16 slots including the anchor, so 15 is its maximum |
+| `--spec-slots` | 16 | sequences that can hold a drafter context cache at once (about 50 MiB each) |
+| `--spec-max-batch` | `--spec-slots` | most blocks drafted in one round |
+| `--spec-reserve-prefill` | on | draft only with step token budget that prefill is not claiming |
+
+`--spec-reserve-prefill on` is what keeps speculation from hurting time to
+first token: a drafted block costs its step 15 extra tokens, and without this
+the block would shrink the prompt chunk sharing that step. With it,
+speculation only uses capacity the GPU is not already committed to.
 
 ## Cross-request prefix reuse: none
 
