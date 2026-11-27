@@ -1,0 +1,35 @@
+DECISIONS.md
+  s_12e0c5c2a4465d::t_13332cdf21c881 703-773
+SUBMISSION.md
+  s_12e0c5c2a4465d::t_139fe1c98417dd 94-115
+results/README.md
+  s_12e0c5c2a4465d::t_865ad1e3640117 17
+results/bench60-1.15-off-seed7.json
+  s_12e0c5c2a4465d::t_52f5a0d54c55f4 1-150
+results/bench60-1.15-spec-seed7.json
+  s_12e0c5c2a4465d::t_222a39814be16f 1-171
+results/bench60-4.5-off-seed11.json
+  s_12e0c5c2a4465d::t_477fd22b915aca 1-123
+results/bench60-4.5-off-seed7.json
+  s_12e0c5c2a4465d::t_db4b6baf236167 1-123
+results/bench60-4.5-spec-seed11.json
+  s_12e0c5c2a4465d::t_8af456c321c5c5 1-171
+results/bench60-4.5-spec-seed7.json
+  s_12e0c5c2a4465d::t_73e4104fe03c25 1-144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "53196362829f95d25ec63bb79492e6ad1d69c63e",
+  "prompts": {},
+  "sessions": {
+    "s_12e0c5c2a4465d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_12e0c5c2a4465d",
+        "model": "unknown"
+      },
+      "human_author": "r-chong <dev.reese.chong@gmail.com>"
+    }
+  }
+}
