@@ -109,10 +109,45 @@ independent arrival seeds with the prompt pool held fixed
 
 The speculative configuration reproduces to within 0.005 across three
 schedules; speculation off spreads 0.027. Taking the means across seeds, the
-speculation gain is **1.48x** at the high rate and **1.63x** at the low rate
+speculation gain is 1.48x at the high rate and **1.63x** at the low rate
 (0.508 to 0.310 at seed 42, 0.489 to 0.301 at seed 7). The long category's
 p95 time to first token is the one number that moves with the schedule, by
 about a factor of two in both configurations.
+
+### At scored scale
+
+The scored workload is built from 1000 held-out requests, which at 4.5 req/s
+is about four minutes of arrivals rather than one, and the engine-only
+configuration runs the GPU 98% busy at that rate — so a 60 s window could in
+principle be reporting the latencies of a queue still growing. The high rate
+was therefore replayed for 240 s, 1097 requests, with latency bucketed by
+arrival time (`results/bench240-4.5-{off,spec}.json`):
+
+| | speculation off | speculation on |
+| --- | --- | --- |
+| requests / errors / preemptions | 1097 / 0 / 0 | 1097 / 0 / 0 |
+| r-geomean | 0.652 | **0.482** |
+| inside both targets | 89.7% | **90.6%** |
+| output tokens/s | 461.0 | 459.0 |
+| TTFT p50 | 100 ms | 133 ms |
+| TPOT p50 | 29.5 ms | **9.9 ms** |
+| GPU busy | 98.3% | 78.8% |
+| drain past the 240 s window | 7.5 s | 8.5 s |
+
+Per-30 s-bucket r-geomean is flat in both: 0.669, 0.679, 0.626, 0.643, 0.684,
+0.614, 0.628, 0.664 off, and 0.524, 0.498, 0.456, 0.446, 0.552, 0.470, 0.437,
+0.463 on. No trend, so both configurations reach a steady state and hold it;
+the 60 s numbers are representative. Acceptance over 26856 verified blocks is
+unchanged at 4.03 tokens per block.
+
+**At this scale the speculation gain is 1.35x, not 1.48x**, and the reason is
+that the binding term changes. With speculation off the score is
+time-per-output-token bound (30 ms against a 50 ms target is 0.60, against
+100 ms of TTFT against 300 ms at 0.33). With speculation on, TPOT falls to
+~10 ms and TTFT rises to ~133 ms, so TTFT becomes the binding term for most
+requests: a drafted block costs 16 tokens of compute to emit 4, and prefill is
+what first-token latency waits on. Configuration B's remaining headroom is in
+prefill rather than decode.
 
 Acceptance is 77% per draft token, so a verified block emits 4.2 tokens on
 average and cuts time per output token by 3x to 5x. On predictable text it is

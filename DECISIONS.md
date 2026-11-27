@@ -55,9 +55,11 @@ frozen build.
 | --- | --- | --- | --- |
 | `launch` | both committed commands re-run on the frozen commit | ~4 | `results/launch-check.json` |
 | `bench` x4 (off, spec) | high rate under two independent arrival seeds | ~16 | `results/bench60-4.5-*-seed{7,11}.json` |
+| `bench` x2 (off, spec) | low rate under a second arrival seed | ~7 | `results/bench60-1.15-*-seed7.json` |
+| `bench` x2 (off, spec) | 240 s window, 1097 requests, the scored request count | ~11 | `results/bench240-4.5-*.json` |
 
-Session total: about **20 H100 minutes**, roughly **1.60 USD**. Arm total is
-about **210 H100 minutes (3.5 h)** and **17 USD** of the 90 USD budget, so
+Session total: about **38 H100 minutes**, roughly **3 USD**. Arm total is
+about **230 H100 minutes (3.8 h)** and **18 USD** of the 90 USD budget, so
 spend was never the binding constraint; wall clock was.
 
 ## Log
@@ -771,3 +773,81 @@ What this says:
 * Nothing in the earlier tuning was seed-specific. The prefill budget of 512
   and the drafting policies were chosen on seed 42; two schedules the engine
   had never seen reproduce the same ordering and the same conclusion.
+
+### 2026-11-27 16:26 UTC — **Agent** — a 240 s window, because 60 s can flatter a saturated server
+
+Every performance number in this arm came from a 60 s replay, and the scored
+workload is built from 1000 held-out requests — at 4.5 req/s that is roughly
+four minutes of arrivals, not one. The distinction matters because the
+high-rate engine-only configuration runs the GPU **98% busy**: if the offered
+rate were above the service rate, the backlog would grow for the whole window
+and a 60 s measurement would report the latencies of a queue that had not
+finished growing. So the harness now reports latency bucketed by arrival time,
+and the high rate was replayed for 240 s — 1097 requests, the scored scale.
+
+`results/bench240-4.5-off.json`, speculation off, by 30 s arrival bucket:
+
+| bucket | 0-30 | 30-60 | 60-90 | 90-120 | 120-150 | 150-180 | 180-210 | 210-240 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| requests | 139 | 143 | 126 | 112 | 160 | 139 | 135 | 143 |
+| r-geomean | 0.669 | 0.679 | 0.626 | 0.643 | 0.684 | 0.614 | 0.628 | 0.664 |
+| TTFT p50 | 102 ms | 104 ms | 97 ms | 99 ms | 107 ms | 100 ms | 97 ms | 102 ms |
+| TPOT p50 | 29.5 ms | 30.1 ms | 27.5 ms | 29.8 ms | 31.4 ms | 28.9 ms | 28.7 ms | 30.1 ms |
+
+**No drift.** The last bucket is indistinguishable from the first, there is no
+monotone trend in any column, and the whole replay drained in 247.5 s against a
+240 s arrival window — seven seconds of tail, not a growing queue. Zero errors
+and zero preemptions across 1097 requests, with the KV pool steady at
+22.72 GiB and peak residency 29 sequences.
+
+Two things follow:
+
+* The 60 s numbers are **representative, and slightly pessimistic**: the
+  240 s replay scores 0.652 against the 60 s mean of 0.669, and sustains
+  461 output tokens/s against 422, because a short window pays proportionally
+  more of the ramp-up.
+* 98% GPU-busy is marginal stability rather than over-subscription on this
+  mix. The engine's service rate is just above 4.5 req/s with speculation
+  off, which is the regime the protocol intended by setting the high rate to
+  about half of stock vLLM's measured capacity.
+
+### 2026-11-27 16:30 UTC — **Agent** — the same window with speculation on, and what it changes
+
+`results/bench240-4.5-spec.json`, same 1097 requests, same schedule:
+
+| bucket | 0-30 | 30-60 | 60-90 | 90-120 | 120-150 | 150-180 | 180-210 | 210-240 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| r-geomean | 0.524 | 0.498 | 0.456 | 0.446 | 0.552 | 0.470 | 0.437 | 0.463 |
+| TTFT p50 | 158 ms | 147 ms | 129 ms | 127 ms | 145 ms | 134 ms | 132 ms | 133 ms |
+| TPOT p50 | 10.1 ms | 10.5 ms | 9.2 ms | 8.9 ms | 12.7 ms | 10.0 ms | 9.9 ms | 9.7 ms |
+
+Also flat, also zero errors and zero preemptions, draining in 248.5 s against
+the 240 s window. Acceptance holds at 0.215 per draft token and 4.03 tokens
+per verified block over 26856 blocks — the same as the 60 s runs, so
+acceptance is a property of the text rather than of the window. 27 blocks of
+26856 missed a drafter slot (0.1%), because peak residency was 22 against
+`--spec-slots 16`; not worth raising the slot count for.
+
+**This is the one place the long window changes a number rather than
+confirming one.** At scored scale the speculation gain is **1.35x** (0.652 to
+0.482), not the 1.48x the 60 s replays showed, and the reason is visible in
+the table above:
+
+* With speculation off the score is **time-per-output-token bound**: 30 ms
+  against a 50 ms target is r = 0.60, while 100 ms of TTFT against 300 ms is
+  only 0.33. The binding term is the one speculation fixes.
+* With speculation on it is **time-to-first-token bound**: TPOT falls to
+  ~10 ms (r = 0.20) and TTFT rises to ~133 ms (r = 0.44), so TTFT becomes the
+  binding term for most requests. Drafting costs prefill throughput —
+  16 tokens of compute per 4 emitted — and prefill is what TTFT waits on.
+
+So configuration B's remaining headroom is entirely in prefill, not decode,
+and a fourth optimization round would have gone there: speculation now pays
+for itself twice over on TPOT and then runs into a different limit. The
+budget allows three rounds and three were spent, so this is recorded as the
+measured next step rather than taken.
+
+GPU utilization is the other half of that story: 78.8% busy with speculation
+on against 98.3% off, over the same requests in the same window. The
+speculative configuration has headroom at the high rate; the engine-only one
+does not.
