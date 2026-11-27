@@ -45,7 +45,6 @@ class Sequence:
     first_token_at: float | None = None
     spec_slot: int | None = None     # drafter cache slot, when speculating
     n_spec: int = 0                  # unverified draft tokens appended to tokens
-    n_ingested: int = 0              # tokens whose hidden states reached the drafter
     accepted: int = 0                # draft tokens accepted, for the hit rate
     drafted: int = 0
     last_draft: int = -1             # step number of this sequence's last block
@@ -207,7 +206,6 @@ class Engine:
         if seq.spec_slot is not None and self.drafter is not None:
             self.drafter.release(seq.spec_slot)
         seq.spec_slot = None
-        seq.n_ingested = 0
 
     def _release(self, seq: Sequence):
         if seq.pages_full:
