@@ -69,11 +69,14 @@ class KVCache:
 
     @property
     def bytes_per_full_page(self) -> int:
-        return 2 * self.k_full[0, 0].numel() * self.k_full.element_size()
+        """Key and value bytes one page costs, across every layer sharing it."""
+        return (2 * len(self.full_layers) * self.k_full[0, 0].numel()
+                * self.k_full.element_size())
 
     @property
     def bytes_per_slide_page(self) -> int:
-        return 2 * self.k_slide[0, 0].numel() * self.k_slide.element_size()
+        return (2 * len(self.sliding_layers) * self.k_slide[0, 0].numel()
+                * self.k_slide.element_size())
 
     def pool_for(self, layer: int):
         sliding, slot = self.layer_slot[layer]

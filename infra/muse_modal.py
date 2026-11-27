@@ -205,6 +205,33 @@ def reference_check(records: list[dict]):
     return run(CHECKPOINT, CHECKPOINT_REVISION, records)
 
 
+@app.function(gpu=GPU, volumes=VOLUMES, timeout=5400, memory=131072, cpu=12.0)
+def draft_capture(engine_args: list[str] | None = None, count: int = 8, seed: int = 11):
+    """Record the drafter's actual proposals through the real serving path."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    from scripts.run_draft_capture import run
+
+    result = run(CHECKPOINT, engine_args or [], count=count, seed=seed)
+    cache.commit()
+    return result
+
+
+@app.function(gpu=GPU, volumes=VOLUMES, timeout=7200, memory=131072, cpu=12.0,
+              image=reference_image)
+def draft_reference(records: list[dict]):
+    """Compare recorded proposals with the reference assistant model."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    from scripts.run_draft_reference import run
+
+    result = run(CHECKPOINT, DRAFTER, records)
+    cache.commit()
+    return result
+
+
 @app.function(gpu=GPU, volumes=VOLUMES, timeout=7200, memory=131072, cpu=16.0)
 def capture(engine_args: list[str] | None = None, count: int = 48, seed: int = 7):
     """Serve a set of development prompts and return the exact continuations."""
@@ -251,6 +278,13 @@ def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
     elif action == "reference":
         payload = json.loads(pathlib.Path(records).read_text())
         result = reference_check.remote(payload["records"])
+    elif action == "draftcheck":
+        if not any(a.startswith("--drafter") for a in engine_args):
+            engine_args += ["--drafter", DRAFTER]
+        captured = draft_capture.remote(engine_args, count, seed)
+        graded = draft_reference.remote(captured["records"])
+        result = {"capture": {k: v for k, v in captured.items() if k != "records"},
+                  "reference": graded}
     elif action == "verify":
         captured = capture.remote(engine_args, count, seed)
         if out:

@@ -104,6 +104,9 @@ class Engine:
             model.set_capture_layers(self.capture_layers)
         self.stats_spec = {"rounds": 0, "drafted": 0, "accepted": 0,
                            "blocks": 0, "slot_misses": 0}
+        # Set to a list to record every drafted block, for the test that
+        # compares this drafter against the reference assistant model.
+        self.spec_trace: list | None = None
 
         self.waiting: list[Sequence] = []
         self.running: list[Sequence] = []
@@ -684,6 +687,12 @@ class Engine:
             seq.tokens.extend(int(token) for token in drafts[:keep])
             seq.n_spec = keep
             seq.last_draft = self.stats["steps"]
+            if self.spec_trace is not None:
+                self.spec_trace.append({
+                    "rid": seq.rid, "anchor": seq.tokens[-keep - 1],
+                    "anchor_position": len(seq.tokens) - keep - 1,
+                    "prefix": list(seq.tokens[:len(seq.tokens) - keep]),
+                    "drafted": [int(token) for token in drafts[:keep]]})
         self.stats_spec["rounds"] += 1
 
     def speculate(self):

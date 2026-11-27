@@ -338,3 +338,71 @@ output up to BF16 rounding, exactly as the protocol describes.
 Context older than the drafter's 2048 window is dropped, and prompt tokens
 that can never re-enter it are never ingested at all, so drafter prefill is
 bounded at ~2048 tokens however long the prompt is.
+
+### 2026-11-27 10:35 UTC — **Agent** — speculation measured at both scored rates
+
+Earlier runs in this arm used a 45 s replay window and the new ones 60 s, which
+is not a comparable pair: the window changes the arrival mix and the tail. All
+four scored cells were therefore re-measured with the same build, window, seed
+and prompt pool. `results/bench60-{rate}-{off,spec}.json`.
+
+| | low 1.15 off | low 1.15 spec | high 4.5 off | high 4.5 spec |
+| --- | --- | --- | --- | --- |
+| r-geomean | 0.500 | **0.308** | 0.679 | **0.465** |
+| inside both targets | 98.8% | 98.8% | 84.4% | **89.4%** |
+| output tokens/s | 133.5 | 135.1 | 421.1 | **447.7** |
+| chat TPOT p50 | 22.3 ms | **11.5 ms** | 28.6 ms | **15.2 ms** |
+| function TPOT p50 | 22.1 ms | **5.5 ms** | 31.3 ms | **9.5 ms** |
+| math TPOT p50 | 23.1 ms | **4.5 ms** | 29.7 ms | **6.8 ms** |
+| long TPOT p50 | 23.6 ms | **7.6 ms** | 31.2 ms | **10.0 ms** |
+| long TTFT p95 | 1015 ms | 1104 ms | 2507 ms | 4255 ms |
+
+Acceptance is **77% per draft token** at the low rate and 76% at the high rate
+(0.231 of 15 drafted tokens accepted on average is 3.2 accepted plus the
+target's own token, so 4.2 tokens per verified block; a geometric fit gives
+p = 0.77). A drafter that was subtly wrong would show up here as acceptance
+near zero, because every emitted token is the target's either way.
+
+**The one regression is time to first token for long multi-turn prompts**, and
+it is inherent rather than a tuning mistake. A verified block costs 16 tokens
+of compute and emits 4.2, so speculation is about 3.9x less compute-efficient
+per token than plain decoding. At the high rate the GPU is what a 16k-token
+prefill is waiting for, so that inefficiency comes straight out of prefill
+throughput: long TTFT p50 goes 909 ms to 1297 ms and p95 2507 ms to 4255 ms.
+
+Measured against the alternative of suppressing speculation whenever prompts
+are queued — which at 4.5 req/s is nearly always — that would give back the
+long category and lose the 2x improvement in every other category. The overall
+per-request score is much better with speculation on (0.465 against 0.679) and
+more requests land inside both their targets (89.4% against 84.4%), so
+speculation stays on in configuration B and the trade is recorded here rather
+than hidden.
+
+`--num-speculative-tokens` stays at the pinned 15. Shortening the block would
+raise compute efficiency per emitted token sharply (8 draft tokens would emit
+3.8 at half the compute), but the protocol freezes the draft length for both
+arms and both baselines, so it is not this agent's choice to make.
+
+### 2026-11-27 10:40 UTC — **Agent** — speculation scheduling knobs
+
+Two policies were added and measured rather than assumed:
+
+* `--spec-reserve-prefill on` (default) sizes each drafting round from the step
+  token budget that pending decodes and the prefill budget are not claiming,
+  so a drafted block cannot shrink the prompt chunk sharing its step. It is
+  close to a no-op on this workload, because the number of sequences ready for
+  a block (4 to 5 per step) is well below what the budget allows; it bounds a
+  regime the development workload does not reach. High rate r-geomean 0.422
+  without, 0.406 with.
+* Blocks are handed out oldest-draft-first, so a capacity limit rotates
+  through the running set instead of always favouring whoever was admitted
+  earliest. Per-request scoring punishes starving a few sequences.
+
+`--spec-slots 16` was never the binding constraint: peak concurrency was 8
+sequences at the low rate and 19 to 28 at the high rate, with 5 slot misses in
+the worst run, so the drafter's context cache stays at 0.79 GiB rather than
+taking more from the KV pool.
+
+Also fixed: `KVCache.describe()` under-reported cache size by the number of
+layers sharing a page (a page is shared by every layer in its pool). Reporting
+only; allocation was always sized correctly by `plan_pool_sizes`.

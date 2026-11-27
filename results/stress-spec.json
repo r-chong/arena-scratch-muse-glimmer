@@ -1,0 +1,114 @@
+{
+  "options": {
+    "page_size": 64,
+    "max_batch_tokens": 640,
+    "prefill_tokens": 512,
+    "max_seqs": 96,
+    "kv_gib": null,
+    "warmup": true,
+    "min_prefill_chunk": 128,
+    "cuda_graphs": true,
+    "drafter": "/weights/c676cce91658f9568aaf264a416211e2782735b7",
+    "spec_slots": 16,
+    "spec_max_batch": null,
+    "spec_tokens": 15,
+    "spec_reserve_prefill": true
+  },
+  "kv": {
+    "page_size": 64,
+    "pages_full": 11568,
+    "pages_slide": 3264,
+    "full_tokens": 740352,
+    "slide_tokens": 208896,
+    "gib": 0.91
+  },
+  "checks": {
+    "max_length_prompt": {
+      "prompt_tokens": 16384,
+      "tokens": 64,
+      "finish_reason": "length",
+      "usage": {
+        "prompt_tokens": 16384,
+        "completion_tokens": 64,
+        "total_tokens": 16448
+      },
+      "prompt_echo_matches": true,
+      "ttft_s": 1.765,
+      "total_s": 1.91,
+      "text_head": " and the instrument serial number for every run. The calibration log for bench seven records the ambient temperature, th"
+    },
+    "long_generation": {
+      "tokens": 3000,
+      "finish_reason": "length",
+      "usage": {
+        "prompt_tokens": 64,
+        "completion_tokens": 3000,
+        "total_tokens": 3064
+      },
+      "prompt_echo_matches": true,
+      "ttft_s": 0.03,
+      "total_s": 8.77,
+      "text_tail": "rone\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\nseventeen\neighteen\nnin"
+    },
+    "concurrent_long": {
+      "n": 12,
+      "errors": [],
+      "finishes": [
+        "length"
+      ],
+      "token_counts": [
+        160
+      ],
+      "echo_ok": true,
+      "identical_outputs": true
+    }
+  },
+  "engine": {
+    "steps": 551,
+    "prefill_tokens": 114752,
+    "decode_tokens": 4970,
+    "preemptions": 0,
+    "requests": 14,
+    "finished": 14,
+    "step_seconds": 19.505086714000015,
+    "max_running": 10
+  },
+  "speculation": {
+    "rounds": 436,
+    "drafted": 6521,
+    "accepted": 4534,
+    "blocks": 436,
+    "slot_misses": 0,
+    "draft_tokens_per_block": 15,
+    "acceptance": 0.6953,
+    "tokens_per_block": 11.399,
+    "verified_blocks": 436,
+    "free_slots": 16
+  },
+  "free_pages": {
+    "full": 11567,
+    "slide": 3263
+  },
+  "timeline": [
+    "  30.34s weights loaded in 23.4s (51.96 GiB resident)",
+    "  30.47s GPU free 26.26 of 79.19 GiB; kv cache {'page_size': 64, 'pages_full': 11568, 'pages_slide': 3264, 'full_tokens': 740352, 'slide_tokens': 208896, 'gib': 0.91}",
+    "  33.15s drafter loaded in 2.6s: 5 layers, block 16, target layers (1, 13, 25, 37, 49), 16 cache slots of 2576 tokens (0.79 GiB)",
+    "  34.43s warmup chunked-prefill: prompt=1280 batch=1 in 1.3s",
+    "  34.71s warmup short-prefill: prompt=17 batch=3 in 0.3s",
+    "  34.78s warmup decode1: prompt=9 batch=1 in 0.1s",
+    "  34.88s warmup decode8: prompt=9 batch=8 in 0.1s",
+    "  34.99s warmup decode32: prompt=9 batch=32 in 0.1s",
+    "  35.13s warmup decode96: prompt=9 batch=96 in 0.1s",
+    "  35.28s warmup spec1: prompt=11 batch=1 in 0.1s",
+    "  35.44s warmup spec2: prompt=11 batch=2 in 0.2s",
+    "  35.66s warmup spec8: prompt=11 batch=8 in 0.2s",
+    "  35.85s warmup spec16: prompt=11 batch=16 in 0.2s",
+    "  35.85s warmup complete in 2.7s; GPU free 3.46 of 79.19 GiB",
+    "  37.06s captured decode graphs for batches [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 80, 96]",
+    "  37.06s server listening",
+    "  37.23s maximum-length prompt is 16384 tokens",
+    "  39.13s 16k prompt: {'prompt_tokens': 16384, 'tokens': 64, 'finish_reason': 'length', 'usage': {'prompt_tokens': 16384, 'completion_tokens': 64, 'total_tokens': 16448}, 'prompt_echo_matches': True, 'ttft_s': 1.765, 'total_s': 1.91, 'text_head': ' and the instrument serial number for every run. The calibration log for bench seven records the ambient temperature, th'}",
+    "  47.90s 3000-token generation: {'tokens': 3000, 'finish_reason': 'length', 'usage': {'prompt_tokens': 64, 'completion_tokens': 3000, 'total_tokens': 3064}, 'prompt_echo_matches': True, 'ttft_s': 0.03, 'total_s': 8.77, 'text_tail': 'rone\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\neight\\nnine\\nten\\neleven\\ntwelve\\nthirteen\\nfourteen\\nfifteen\\nsixteen\\nseventeen\\neighteen\\nnin'}",
+    "  59.24s 12 concurrent 8k prompts: {'n': 12, 'errors': [], 'finishes': ['length'], 'token_counts': [160], 'echo_ok': True, 'identical_outputs': True}"
+  ]
+}

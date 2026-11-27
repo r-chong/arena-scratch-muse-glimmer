@@ -19,7 +19,7 @@ python -m museengine.server --model "$CHECKPOINT" --port 8000 \
     --speculation off --prefix-cache off
 ```
 
-**Speculation on**:
+**Speculation on** (official DFlash drafter, 15 draft tokens per block):
 
 ```
 python -m museengine.server --model "$CHECKPOINT" --port 8000 \
@@ -27,8 +27,9 @@ python -m museengine.server --model "$CHECKPOINT" --port 8000 \
     --prefix-cache off
 ```
 
-See `SUBMISSION.md` for what `--speculation on` does in this build, the
-cross-request prefix reuse answer, and the measured numbers behind both.
+This build has **no cross-request prefix reuse**; within-request KV caching is
+always on in both configurations. See `SUBMISSION.md` for the DFlash contract
+this engine implements, the prefix-reuse answer and the measured numbers.
 
 ## Layout
 
@@ -37,10 +38,11 @@ cross-request prefix reuse answer, and the measured numbers behind both.
 | `museengine/config.py` | model geometry parsed from the checkpoint config |
 | `museengine/weights.py` | loads the text decoder into fused GPU buffers |
 | `museengine/kernels.py` | Triton norms, QK-norm+RoPE, SwiGLU, gate, KV scatter |
-| `museengine/attention.py` | Triton paged grouped-query attention |
+| `museengine/attention.py` | Triton paged grouped-query attention, causal and bidirectional |
 | `museengine/kvcache.py` | two-pool paged cache and page allocator |
 | `museengine/model.py` | the decoder forward pass and greedy sampler |
-| `museengine/scheduler.py` | continuous batching, chunked prefill, preemption |
+| `museengine/scheduler.py` | continuous batching, chunked prefill, preemption, block verification |
+| `museengine/drafter.py` | the DFlash block drafter and its context cache |
 | `museengine/detokenize.py` | incremental detokenization |
 | `museengine/server.py` | SSE completions server and the launch CLI |
 | `museengine/warmup.py` | compiles every kernel shape before serving |
@@ -60,4 +62,13 @@ modal run infra/muse_modal.py --action verify --count 48 --out results/verify.js
 # Synthetic protocol-shaped arrival schedule.
 modal run infra/muse_modal.py --action bench --rate 1.15 --seconds 60 \
     --out results/bench-low.json
+
+# Maximum-length prompts, 3000-token generations, KV exhaustion, preemption.
+modal run infra/muse_modal.py --action stress --out results/stress.json
+
+# Run the committed launch commands as subprocesses and grade both.
+modal run infra/muse_modal.py --action launch --out results/launch-check.json
 ```
+
+Add `--args "--spec"` to any of these to run the same check with the pinned
+DFlash drafter and 15 speculative tokens.
