@@ -146,12 +146,21 @@ same token gate to speculative and engine-only outputs.
   subprocesses).
 * Served continuations teacher-forced against the pinned HF BF16 reference
   (`transformers` `MuseGlimmerForConditionalGeneration`, the same oracle the
-  grader uses) over 40 development requests across all four scored categories:
-  `results/reference-verification.json` for speculation off and
-  `results/reference-verification-spec.json` for speculation on. Both pass the
-  0.5% overall and 10% worst-request limits, and the two rates are close to
-  each other: mismatches concentrate in the chat category, which is where
-  near-ties are, not in anything speculation touches.
+  grader uses) over 40 development requests across all four scored categories.
+  Both configurations pass:
+
+  | | speculation off | speculation on | limit |
+  | --- | --- | --- | --- |
+  | overall mismatch rate | 0.350% | 0.370% | 0.5% |
+  | worst request (50+ tokens) | 1.95% | 1.56% | 10% |
+  | text failures | 0 | 0 | 0 |
+
+  Both are inside the 0.30%-0.42% band the trusted vLLM and SGLang replays
+  measured. `results/reference-verification.json` and
+  `results/reference-verification-spec.json`. Mismatches concentrate in the
+  chat category, where near-ties are, and chat's rate barely moves with
+  speculation (0.87% to 0.81%); function and math stay at or below 0.09% in
+  both.
 * `results/draft-reference.json` compares the drafter's **actual proposals**
   with the pinned reference assistant model, block by block, on the same
   prefixes. This is the only check that can see a subtly wrong drafter: drafted

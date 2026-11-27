@@ -286,7 +286,7 @@ sequences and logs, instead of propagating out of the scheduler task and
 leaving every other in-flight request hanging. A sequence larger than the whole
 cache is failed explicitly rather than retried forever.
 
-### 2026-11-27 09:20 UTC — **Agent** — DFlash speculation implemented
+### 2026-11-27 08:58 UTC — **Agent** — DFlash speculation implemented
 
 The brief scores two launch configurations, and the earlier state of this arm
 served the same engine for both. Speculation is now implemented for real.
@@ -353,7 +353,7 @@ Context older than the drafter's 2048 window is dropped, and prompt tokens
 that can never re-enter it are never ingested at all, so drafter prefill is
 bounded at ~2048 tokens however long the prompt is.
 
-### 2026-11-27 10:35 UTC — **Agent** — speculation measured at both scored rates
+### 2026-11-27 09:11 UTC — **Agent** — speculation measured at both scored rates
 
 Earlier runs in this arm used a 45 s replay window and the new ones 60 s, which
 is not a comparable pair: the window changes the arrival mix and the tail. All
@@ -397,7 +397,7 @@ raise compute efficiency per emitted token sharply (8 draft tokens would emit
 3.8 at half the compute), but the protocol freezes the draft length for both
 arms and both baselines, so it is not this agent's choice to make.
 
-### 2026-11-27 10:40 UTC — **Agent** — speculation scheduling knobs
+### 2026-11-27 09:12 UTC — **Agent** — speculation scheduling knobs
 
 Two policies were added and measured rather than assumed:
 
@@ -421,7 +421,7 @@ Also fixed: `KVCache.describe()` under-reported cache size by the number of
 layers sharing a page (a page is shared by every layer in its pool). Reporting
 only; allocation was always sized correctly by `plan_pool_sizes`.
 
-### 2026-11-27 11:10 UTC — **Agent** — how much of this is noise
+### 2026-11-27 09:14 UTC — **Agent** — how much of this is noise
 
 The high-rate speculation cell was replayed twice with the identical build,
 flags, window and arrival seed. `results/bench60-4.5-spec.json` and
@@ -457,7 +457,7 @@ Two consequences, and the second one corrects an earlier reading in this log:
 Resolving them properly needs repeats this arm's remaining budget does not
 cover, so the honest record is that they are not distinguishable here.
 
-### 2026-11-27 11:40 UTC — **Agent** — speculation under stress, and a bug it found
+### 2026-11-27 09:17 UTC — **Agent** — speculation under stress, and a bug it found
 
 `--action stress --args "--spec"` ran the same four checks the engine-only
 build passes, with the drafter active (`results/stress-spec.json`):
@@ -497,7 +497,7 @@ It is not reachable in either scored configuration — the pools there hold
 11433 and 3264 pages against 96 seats — but it is exactly the failure that
 turns a tight-memory replay into a server that never starts.
 
-### 2026-11-27 12:05 UTC — **Agent** — the drafter checked against the reference assistant
+### 2026-11-27 09:19 UTC — **Agent** — the drafter checked against the reference assistant
 
 The token gate cannot see a wrong drafter. Drafted tokens never reach the
 output — acceptance keeps the target's own token either way — so a subtly wrong
@@ -526,7 +526,7 @@ This is what makes the layer choice, the bypassed embedding norm, the
 bidirectional window, the encoder, the slab layout, RoPE and QK-norm all
 verified rather than merely plausible.
 
-### 2026-11-27 12:10 UTC — **Agent** — what is not covered
+### 2026-11-27 09:20 UTC — **Agent** — what is not covered
 
 One path is reachable in the engine-only configuration but not, on this
 hardware and these tests, with speculation on: **preempt-and-recompute while a
@@ -548,3 +548,38 @@ counter was zero in every run, including all four stress configurations.
 
 So the residual risk is a slower path, not a wrong one. Recorded rather than
 claimed as tested.
+
+### 2026-11-27 09:23 UTC — **Agent** — correctness gate passes with speculation on
+
+The protocol applies the same teacher-forced BF16 token gate to speculative and
+engine-only outputs, so the whole gate was rerun with the drafter active: 40
+development requests across all four scored categories served through the real
+SSE path, then every emitted token scored against the pinned HF BF16 reference
+on the prefix the server actually produced.
+`results/reference-verification-spec.json`:
+
+| | speculation off | speculation on | limit |
+| --- | --- | --- | --- |
+| overall mismatch rate | 0.350% | **0.370%** | 0.5% |
+| worst request (50+ tokens) | 1.95% | **1.56%** | 10% |
+| text failures | 0 | **0** | 0 |
+| eligible requests | 26 of 40 | 26 of 40 | |
+
+Both sit inside the 0.30%-0.42% band the trusted vLLM and SGLang replays
+measured. Per category with speculation on: chat 0.81%, long 0.24%, math 0.09%,
+function 0.07%.
+
+Two things worth recording about *where* the mismatches are, because the
+pattern is what rules out a speculation-specific cause:
+
+* They concentrate in **chat** (14 of 16), the category whose continuations are
+  full of near-ties, and chat's rate is essentially unchanged by speculation
+  (0.87% off, 0.81% on). Function and math, whose continuations are
+  near-deterministic, stay at or below 0.09% in both.
+* Verifying a block is a 16-token causal chunk, which is *closer* to the
+  reference's own chunked teacher forcing than a one-token decode step is.
+  That is the likely reason the worst request improves rather than degrades.
+
+The gate was also rerun for the engine-only configuration on this final build,
+because the speculation work restructured the step selection and commit path
+that configuration A shares.

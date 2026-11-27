@@ -1,0 +1,358 @@
+{
+  "capture": {
+    "timeline": [
+      "   2.81s 40 development prompts, digest 38b30baefee108ea",
+      "  33.69s weights loaded in 28.0s (51.96 GiB resident)",
+      "  33.82s GPU free 26.26 of 79.19 GiB; kv cache {'page_size': 64, 'pages_full': 11568, 'pages_slide': 3264, 'full_tokens': 740352, 'slide_tokens': 208896, 'gib': 0.91}",
+      "  36.73s drafter loaded in 2.9s: 5 layers, block 16, target layers (1, 13, 25, 37, 49), 16 cache slots of 2576 tokens (0.79 GiB)",
+      "  39.77s warmup chunked-prefill: prompt=1280 batch=1 in 3.0s",
+      "  41.94s warmup short-prefill: prompt=17 batch=3 in 2.2s",
+      "  42.01s warmup decode1: prompt=9 batch=1 in 0.1s",
+      "  42.12s warmup decode8: prompt=9 batch=8 in 0.1s",
+      "  42.23s warmup decode32: prompt=9 batch=32 in 0.1s",
+      "  42.36s warmup decode96: prompt=9 batch=96 in 0.1s",
+      "  42.52s warmup spec1: prompt=11 batch=1 in 0.2s",
+      "  42.69s warmup spec2: prompt=11 batch=2 in 0.2s",
+      "  42.89s warmup spec8: prompt=11 batch=8 in 0.2s",
+      "  43.08s warmup spec16: prompt=11 batch=16 in 0.2s",
+      "  43.08s warmup complete in 6.4s; GPU free 3.46 of 79.19 GiB",
+      "  44.33s captured decode graphs for batches [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 80, 96]",
+      "  44.33s server listening",
+      "  51.26s capture complete"
+    ],
+    "digest": "38b30baefee108eac4e21e452161740c1975ba5534ca1ca781514500750ca6c1",
+    "n_records": 40,
+    "output_lengths": {
+      "min": 24,
+      "median": 96,
+      "max": 320,
+      "ge50": 26
+    },
+    "engine": {
+      "steps": 139,
+      "prefill_tokens": 33129,
+      "decode_tokens": 4552,
+      "preemptions": 0,
+      "requests": 40,
+      "finished": 40,
+      "step_seconds": 5.7530650539999755,
+      "max_running": 26
+    },
+    "speculation": {
+      "rounds": 138,
+      "drafted": 15324,
+      "accepted": 2930,
+      "blocks": 1073,
+      "slot_misses": 11,
+      "draft_tokens_per_block": 15,
+      "acceptance": 0.1912,
+      "tokens_per_block": 3.731,
+      "verified_blocks": 1073,
+      "free_slots": 16
+    }
+  },
+  "reference": {
+    "reference_runtime": {
+      "checkpoint_revision": "cec94fcfd6512f2cfe708138c32533b346ea4f69",
+      "torch": "2.15.0+cu132",
+      "transformers": "5.19.0",
+      "device": "cuda:0",
+      "gpu": "NVIDIA H100 80GB HBM3",
+      "dtype": "bfloat16"
+    },
+    "reference_load_seconds": 40.6,
+    "requests": [
+      {
+        "id": "dev-chat-6",
+        "category": "chat",
+        "tokens": 320,
+        "mismatches": 2,
+        "rate": 0.00625
+      },
+      {
+        "id": "dev-chat-1",
+        "category": "chat",
+        "tokens": 256,
+        "mismatches": 2,
+        "rate": 0.0078125
+      },
+      {
+        "id": "dev-chat-0",
+        "category": "chat",
+        "tokens": 320,
+        "mismatches": 2,
+        "rate": 0.00625
+      },
+      {
+        "id": "dev-chat-2",
+        "category": "chat",
+        "tokens": 128,
+        "mismatches": 2,
+        "rate": 0.015625
+      },
+      {
+        "id": "dev-chat-3",
+        "category": "chat",
+        "tokens": 256,
+        "mismatches": 2,
+        "rate": 0.0078125
+      },
+      {
+        "id": "dev-chat-4",
+        "category": "chat",
+        "tokens": 128,
+        "mismatches": 2,
+        "rate": 0.015625
+      },
+      {
+        "id": "dev-chat-5",
+        "category": "chat",
+        "tokens": 320,
+        "mismatches": 2,
+        "rate": 0.00625
+      },
+      {
+        "id": "dev-math-1",
+        "category": "math",
+        "tokens": 256,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-math-2",
+        "category": "math",
+        "tokens": 256,
+        "mismatches": 1,
+        "rate": 0.00390625
+      },
+      {
+        "id": "dev-math-4",
+        "category": "math",
+        "tokens": 256,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-math-0",
+        "category": "math",
+        "tokens": 128,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-math-3",
+        "category": "math",
+        "tokens": 192,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-22",
+        "category": "function",
+        "tokens": 40,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-5",
+        "category": "function",
+        "tokens": 64,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-16",
+        "category": "function",
+        "tokens": 96,
+        "mismatches": 1,
+        "rate": 0.010416666666666666
+      },
+      {
+        "id": "dev-function-7",
+        "category": "function",
+        "tokens": 64,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-1",
+        "category": "function",
+        "tokens": 24,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-18",
+        "category": "function",
+        "tokens": 96,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-3",
+        "category": "function",
+        "tokens": 24,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-13",
+        "category": "function",
+        "tokens": 24,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-15",
+        "category": "function",
+        "tokens": 24,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-21",
+        "category": "function",
+        "tokens": 96,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-17",
+        "category": "function",
+        "tokens": 64,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-6",
+        "category": "function",
+        "tokens": 24,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-8",
+        "category": "function",
+        "tokens": 96,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-12",
+        "category": "function",
+        "tokens": 40,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-10",
+        "category": "function",
+        "tokens": 24,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-2",
+        "category": "function",
+        "tokens": 40,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-23",
+        "category": "function",
+        "tokens": 96,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-4",
+        "category": "function",
+        "tokens": 64,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-20",
+        "category": "function",
+        "tokens": 96,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-9",
+        "category": "function",
+        "tokens": 64,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-0",
+        "category": "function",
+        "tokens": 40,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-14",
+        "category": "function",
+        "tokens": 96,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-11",
+        "category": "function",
+        "tokens": 24,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-function-19",
+        "category": "function",
+        "tokens": 40,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-long-3",
+        "category": "long",
+        "tokens": 48,
+        "mismatches": 1,
+        "rate": 0.020833333333333332
+      },
+      {
+        "id": "dev-long-2",
+        "category": "long",
+        "tokens": 48,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-long-1",
+        "category": "long",
+        "tokens": 160,
+        "mismatches": 0,
+        "rate": 0.0
+      },
+      {
+        "id": "dev-long-0",
+        "category": "long",
+        "tokens": 160,
+        "mismatches": 0,
+        "rate": 0.0
+      }
+    ],
+    "total_tokens": 4592,
+    "mismatch_rate": 0.0037020905923344947,
+    "worst_eligible_request_rate": 0.015625,
+    "worst_eligible_request": "dev-chat-2",
+    "eligible_requests": 26,
+    "text_failures": [],
+    "limits": {
+      "max_mismatch_rate": 0.005,
+      "max_request_mismatch_rate": 0.1
+    },
+    "passes": true
+  }
+}
