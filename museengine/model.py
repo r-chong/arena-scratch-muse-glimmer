@@ -51,7 +51,7 @@ class StepInput:
 
 class MuseModel:
     def __init__(self, checkpoint, device="cuda:0", *, page_size=64,
-                 max_batch_tokens=2048, max_seqs=128, kv_fraction=0.90,
+                 max_batch_tokens=640, max_seqs=96, kv_fraction=0.90,
                  kv_gib=None, block_n=128, prefill_block_t=4, max_logit_rows=None,
                  max_total_len=32768, log=print):
         self.device = torch.device(device)

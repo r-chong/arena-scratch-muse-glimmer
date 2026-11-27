@@ -82,8 +82,8 @@ def options_from(engine_args: list[str]) -> dict:
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--page-size", type=int, default=64)
-    parser.add_argument("--max-batch-tokens", type=int, default=1152)
-    parser.add_argument("--prefill-tokens", type=int, default=1024)
+    parser.add_argument("--max-batch-tokens", type=int, default=640)
+    parser.add_argument("--prefill-tokens", type=int, default=512)
     parser.add_argument("--min-prefill-chunk", type=int, default=128)
     parser.add_argument("--max-seqs", type=int, default=96)
     parser.add_argument("--kv-gib", type=float, default=None)

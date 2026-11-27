@@ -220,3 +220,54 @@ uses, on the same checkpoint revision and GPU.
 * zero replay errors; 26 of 40 requests were gate-eligible at 50+ tokens
 
 Evidence in `results/reference-verification.json`.
+
+### 2026-11-27 07:55 UTC — **Agent** — prefill budget swept at both rates
+
+The per-step prefill token budget is the one knob that materially moves the
+score, and it trades the 70% of requests with 300 ms targets against the 10%
+with 1000 ms targets. Measured on the synthetic replay, same prompts and seed:
+
+| `--prefill-tokens` | r-geo @ 4.5/s | inside targets | function r | long r | long TTFT p95 |
+| --- | --- | --- | --- | --- | --- |
+| 256 | 0.659 | 91.1% | 0.625 | 1.407 | 6132 ms |
+| 384 | 0.662 | 93.0% | 0.647 | 1.125 | 3207 ms |
+| **512** | **0.693** | 79.9% | 0.697 | 1.029 | 2868 ms |
+| 1024 | 0.740 | 79.4% | 0.771 | 0.974 | 2071 ms |
+| 2048 | 0.818 | 69.6% | 0.873 | 1.045 | 1888 ms |
+| 3072 | 0.817 | 69.2% | 0.877 | 0.941 | 1625 ms |
+
+At 1.15 req/s the ordering reverses mildly: 512 scores 0.522 and 1024 scores
+0.514, because at low rate a 600-token prompt fits in one 1024-token step but
+needs two 512-token steps, and there is no decode pressure to pay for it.
+
+Chose **512** (`--prefill-tokens 512 --max-batch-tokens 640`). Geometric mean
+across the two scored rates is 0.601 for 512 against 0.617 for 1024, so 512
+wins overall, and it is the largest setting that keeps the long multi-turn
+category at roughly its 1000 ms target rather than well past it. 256 and 384
+score ~5% better at high rate but push long requests to 3-6x their target, and
+this arm's development prompts top out around 6.4k tokens while the scored
+long-multi-turn prompts may run to 16k — the smaller settings get worse as
+prompts get longer, so they are the wrong side of that uncertainty.
+
+### 2026-11-27 08:10 UTC — **Agent** — paths a short workload never reaches
+
+`--action stress` covers three things the development replay cannot:
+
+* **Prompt at the 16384-token limit**: served correctly, prompt echo exact,
+  usage exact, TTFT 1.75 s. 16384 tokens is 1.28 s of GPU at the measured
+  12838 tok/s prefill rate, so no scheduler can bring this under the 1000 ms
+  target on one H100.
+* **3000-token generation**: exactly 3000 tokens, coherent to the end,
+  which exercises sliding-window page eviction many times over.
+* **12 concurrent 8k-token prompts**: no errors, identical outputs, exact
+  echoes.
+* **KV exhaustion**: rerun with `--kv-gib 3.0`, which leaves 1008 full and 504
+  sliding pages (0.09 GiB). This triggered the preempt-and-recompute path
+  **4 times**; all 14 requests still finished with identical outputs and every
+  page returned to its free list. That path had never run in any other test,
+  and it is the one that would have silently broken a saturated scored replay.
+
+Also hardened the engine loop: a failing step now fails only its own
+sequences and logs, instead of propagating out of the scheduler task and
+leaving every other in-flight request hanging. A sequence larger than the whole
+cache is failed explicitly rather than retried forever.

@@ -117,9 +117,18 @@ class Server:
         detok = Detokenizer(self.tokenizer, prompt)
         head = (f'data: {{"id":"{request_id}","object":"text_completion","created":{created},'
                 f'"model":"{self.model_name}","choices":[{{"index":0,').encode()
+        aborted = False
         try:
             while True:
                 token, finish = await seq.queue.get()
+                if token is None:
+                    # The engine failed this sequence.  There is no valid
+                    # completion to finish, so end the stream without a
+                    # terminator rather than inventing one.
+                    aborted = True
+                    self.log(f"{request_id} aborted after "
+                             f"{len(seq.output)} tokens: {finish}")
+                    break
                 visible = "" if finish == "stop" else detok.feed((token,))
                 parts = [head, b'"text":', json.dumps(visible).encode(),
                          b',"token_ids":[', str(token).encode(), b']']
@@ -134,7 +143,8 @@ class Server:
                 await response.write(b"".join(parts))
                 if finish is not None:
                     break
-            await response.write(b"data: [DONE]\n\n")
+            if not aborted:
+                await response.write(b"data: [DONE]\n\n")
         except (ConnectionResetError, asyncio.CancelledError):
             self.engine.abort(seq)
             raise
@@ -188,8 +198,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--page-size", type=int, default=64)
-    parser.add_argument("--max-batch-tokens", type=int, default=1152)
-    parser.add_argument("--prefill-tokens", type=int, default=1024)
+    parser.add_argument("--max-batch-tokens", type=int, default=640)
+    parser.add_argument("--prefill-tokens", type=int, default=512)
     parser.add_argument("--min-prefill-chunk", type=int, default=128)
     parser.add_argument("--max-seqs", type=int, default=96)
     parser.add_argument("--kv-gib", type=float, default=None)

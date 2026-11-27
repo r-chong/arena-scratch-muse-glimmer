@@ -58,7 +58,7 @@ class Sequence:
 
 
 class Engine:
-    def __init__(self, model, *, max_batch_tokens=1152, prefill_tokens=1024,
+    def __init__(self, model, *, max_batch_tokens=640, prefill_tokens=512,
                  max_seqs=96, page_margin=24, min_prefill_chunk=128,
                  starve_steps=48, cuda_graphs=True, log=print, drafter=None,
                  spec_tokens=0):
@@ -262,16 +262,22 @@ class Engine:
             start = seq.n_computed
             while not self._grow(seq, start, start + take):
                 if not self._preempt_newest(protect):
-                    if not kept:
-                        raise MemoryError("KV cache exhausted with a single sequence resident")
                     break
             else:
                 kept.append((seq, take))
                 continue
-            # Preemption could not free anything: drop this member from the step.
-            if seq in self.running:
-                self.running.remove(seq)
-                self.waiting.insert(0, seq)
+            # Preemption freed nothing.  If anything else is resident, defer
+            # this sequence and retry once the cache drains; if it is alone and
+            # still does not fit, it never will, so fail it rather than
+            # wedging the loop.
+            if kept or self.running != [seq]:
+                if seq in self.running:
+                    self.running.remove(seq)
+                    self.waiting.insert(0, seq)
+            else:
+                self.log(f"KV cache cannot hold {seq.rid} "
+                         f"({len(seq.tokens)} tokens) on its own; failing it")
+                self.abort(seq)
         if not kept:
             return None, []
         pad_to = None
@@ -421,19 +427,30 @@ class Engine:
             started = time.perf_counter()
             produced = sum(1 for seq, take in members
                            if seq.n_computed + take == len(seq.tokens))
-            if step.padded_to is not None:
-                new_tokens = self.model.replay(step.padded_to)[:produced]
-            else:
-                new_tokens, _ = self.model.forward(step)
-            host = self._out_host[:produced]
-            host.copy_(new_tokens, non_blocking=True)
-            event = torch.cuda.Event()
-            event.record()
-            while not event.query():
+            try:
+                if step.padded_to is not None:
+                    new_tokens = self.model.replay(step.padded_to)[:produced]
+                else:
+                    new_tokens, _ = self.model.forward(step)
+                host = self._out_host[:produced]
+                host.copy_(new_tokens, non_blocking=True)
+                event = torch.cuda.Event()
+                event.record()
+                while not event.query():
+                    await asyncio.sleep(0)
+                sampled = host.tolist()
+            except Exception as exc:          # one bad step must not end the loop
+                self.stats["failed_steps"] = self.stats.get("failed_steps", 0) + 1
+                self.log(f"step failed ({type(exc).__name__}: {exc}); "
+                         f"failing its {len(members)} sequences")
+                for seq, _take in members:
+                    self.abort(seq)
+                self._wakeup.set()
                 await asyncio.sleep(0)
+                continue
             self.stats["step_seconds"] += time.perf_counter() - started
             self.stats["steps"] += 1
-            self._commit(members, host.tolist())
+            self._commit(members, sampled)
 
     def _commit(self, members, sampled: list[int]):
         now = time.perf_counter()
@@ -475,4 +492,7 @@ class Engine:
             self.running.remove(seq)
         elif seq in self.waiting:
             self.waiting.remove(seq)
-        seq.finish_reason = seq.finish_reason or "abort"
+        if seq.finish_reason is None:
+            seq.finish_reason = "abort"
+            if seq.queue is not None:
+                seq.queue.put_nowait((None, "abort"))

@@ -129,6 +129,19 @@ def bench(engine_args: list[str] | None = None, workload: str = "mixed",
     return result
 
 
+@app.function(gpu=GPU, volumes=VOLUMES, timeout=5400, memory=131072, cpu=12.0)
+def stress(engine_args: list[str] | None = None, kv_gib: float | None = None):
+    """Exercise maximum-length prompts, long generations and KV exhaustion."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    from scripts.run_stress import run
+
+    result = run(CHECKPOINT, engine_args or [], kv_gib=kv_gib)
+    cache.commit()
+    return result
+
+
 @app.function(gpu=GPU, volumes=VOLUMES, timeout=3600, memory=131072, cpu=12.0)
 def profile(engine_args: list[str] | None = None):
     """Micro-benchmark decode and prefill step costs."""
@@ -171,7 +184,8 @@ def capture(engine_args: list[str] | None = None, count: int = 48, seed: int = 7
 @app.local_entrypoint()
 def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
          seconds: float = 60.0, seed: int = 42, count: int = 48,
-         out: str = "", workload: str = "mixed", records: str = ""):
+         out: str = "", workload: str = "mixed", records: str = "",
+         kv_gib: float = 0.0):
     import json
     import pathlib
 
@@ -182,6 +196,8 @@ def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
         result = smoke.remote(engine_args)
     elif action == "bench":
         result = bench.remote(engine_args, workload, rate, seconds, seed)
+    elif action == "stress":
+        result = stress.remote(engine_args, kv_gib if kv_gib > 0 else None)
     elif action == "profile":
         result = profile.remote(engine_args)
     elif action == "capture":
