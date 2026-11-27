@@ -407,7 +407,8 @@ Two policies were added and measured rather than assumed:
   close to a no-op on this workload, because the number of sequences ready for
   a block (4 to 5 per step) is well below what the budget allows; it bounds a
   regime the development workload does not reach. High rate r-geomean 0.422
-  without, 0.406 with.
+  without (`results/bench-high-4.5-spec.json`), 0.406 with
+  (`results/bench60-4.5-spec-reserve-norotation.json`).
 * Blocks are handed out oldest-draft-first, so a capacity limit rotates
   through the running set instead of always favouring whoever was admitted
   earliest. Per-request scoring punishes starving a few sequences.
@@ -447,8 +448,9 @@ Two consequences, and the second one corrects an earlier reading in this log:
   outside that spread, so that conclusion holds.
 * The two scheduling-policy comparisons above are **not** resolvable by the
   single runs they were based on. `--spec-reserve-prefill` measured 0.422
-  without and 0.406 with, and oldest-draft-first measured 0.406 before and
-  0.465 after; both differences are inside the noise. Both stay on, but on
+  without and 0.406 with, and oldest-draft-first measured 0.406 before
+  (`results/bench60-4.5-spec-reserve-norotation.json`) and 0.465 after; both
+  differences are inside the noise. Both stay on, but on
   their reasoning rather than on those numbers: one bounds a regime the
   development workload does not reach, the other stops a capacity limit from
   starving the same sequences every round. Neither is claimed as a measured
