@@ -8,7 +8,7 @@ reversible execution choices. Newest entries go at the bottom.
 | Milestone | UTC time | Commit | Evidence |
 | --- | --- | --- | --- |
 | Arm created | 2026-11-27 06:04 | f1a0436 | repo init |
-| First correct output | | | |
+| First correct output | 2026-11-27 07:59 | 0f1c0f2 | `results/smoke-development.json` |
 | Benchmark-ready server | | | |
 
 ## Run accounting
@@ -112,3 +112,42 @@ serving path). What drives the implementation:
   the prefix the server actually produced.
 * **No cross-request prefix reuse in this build.** Within-request caching is
   the normal paged KV cache. See the dedicated note below.
+
+### 2026-11-27 07:40 UTC — **Agent** — FlashInfer dropped for a Triton attention kernel
+
+Hit `RuntimeError: Could not find nvcc` inside FlashInfer's JIT on the first
+GPU run. Probed the pinned image: `cuda-toolkit==13.2.2` from the lock installs
+`cuda-bindings`, `cuda-pathfinder` and the `nvidia/cu13` runtime libraries but
+**no `nvcc`** anywhere on the filesystem, and FlashInfer's FA2 paged kernels are
+compiled from C++ at first use.
+
+Options considered: add a CUDA devel toolchain to the Modal image; ship
+prebuilt JIT artifacts; use FlashInfer's cubin-distributed backends; write the
+kernel. Chose to **write paged attention in Triton**:
+
+* The submission has to launch in the host's container, where I cannot install
+  a toolchain. A dependency that only compiles in my image is not a dependency
+  I can ship.
+* Triton compiles through its own backend, needs no CUDA toolkit, and is
+  already how every other kernel in this engine is written.
+* The performance exposure is small for this model. Attention is ~1% of prefill
+  FLOPs at a 1k context and ~10% at 16k, because 52 layers of 6656-wide GEMMs
+  dominate; and decode attention reads ~2 GiB against 55.8 GiB of weights per
+  step. A kernel that is merely good, rather than world-class, costs little.
+
+The kernel gives each program one block of query tokens for a single KV head
+plus all 16 query heads sharing it, so KV is read once per block. Step planning
+moved from pinned host tensors (FlashInfer's `plan` wanted them there) onto the
+device.
+
+### 2026-11-27 07:59 UTC — **Agent** — first correct output
+
+`modal run infra/muse_modal.py --action smoke` replays
+`/shared/fixtures/development-smoke.json` through the real SSE path with the
+pinned grader's own client. All four checks pass: 16/16 token IDs equal,
+text equal, `finish_reason` `length`, usage exact.
+
+Timings on that run: weights 28.0s, kernel warmup 16.4s, TTFT 47.1 ms on an
+82-token prompt (target 300 ms), TPOT 20.1 ms at batch 1 (target 50 ms).
+A batch-1 decode step has to read all 55.8 GiB of weights, which is 16.7 ms at
+H100 HBM bandwidth, so 20.1 ms is 83% of the hardware floor.

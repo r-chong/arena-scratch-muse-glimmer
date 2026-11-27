@@ -128,13 +128,48 @@ def reference_check(records: list[dict]):
     return run(CHECKPOINT, CHECKPOINT_REVISION, records)
 
 
-@app.local_entrypoint()
-def main(action: str = "environment_report"):
-    import json
+@app.function(gpu=GPU, volumes=VOLUMES, timeout=7200, memory=131072, cpu=16.0)
+def capture(engine_args: list[str] | None = None, count: int = 48, seed: int = 7):
+    """Serve a set of development prompts and return the exact continuations."""
+    import sys
 
+    sys.path.insert(0, "/root")
+    from scripts.run_capture import run
+
+    result = run(CHECKPOINT, engine_args or [], count=count, seed=seed)
+    cache.commit()
+    return result
+
+
+@app.local_entrypoint()
+def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
+         seconds: float = 60.0, seed: int = 42, count: int = 48,
+         out: str = "", workload: str = "mixed"):
+    import json
+    import pathlib
+
+    engine_args = args.split() if args else []
     if action == "environment_report":
-        print(json.dumps(environment_report.remote(), indent=2, default=str))
+        result = environment_report.remote()
     elif action == "smoke":
-        print(json.dumps(smoke.remote(), indent=2, default=str))
+        result = smoke.remote(engine_args)
+    elif action == "bench":
+        result = bench.remote(engine_args, workload, rate, seconds, seed)
+    elif action == "capture":
+        result = capture.remote(engine_args, count, seed)
+    elif action == "verify":
+        captured = capture.remote(engine_args, count, seed)
+        graded = reference_check.remote(captured["records"])
+        result = {"capture": {k: v for k, v in captured.items() if k != "records"},
+                  "reference": graded}
     else:
         raise SystemExit(f"unknown action {action}")
+    text = json.dumps(result, indent=2, default=str)
+    if out:
+        pathlib.Path(out).write_text(text + "\n")
+        print(f"wrote {out} ({len(text)} bytes)")
+        brief = {k: v for k, v in result.items()
+                 if not isinstance(v, (list, dict)) or k in ("kv", "engine", "reference")}
+        print(json.dumps(brief, indent=2, default=str)[:4000])
+    else:
+        print(text)

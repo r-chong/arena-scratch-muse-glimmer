@@ -22,7 +22,6 @@ import triton
 import triton.language as tl
 
 LOG2E = 1.4426950408889634
-NEG_INF = float("-inf")
 
 
 @triton.jit
@@ -62,8 +61,9 @@ def _paged_attention_kernel(
     else:
         lo = 0
 
+    neg_inf = -float("inf")
     acc = tl.zeros((BLOCK_T * GROUP, D), dtype=tl.float32)
-    running_max = tl.full((BLOCK_T * GROUP,), NEG_INF, dtype=tl.float32)
+    running_max = tl.full((BLOCK_T * GROUP,), -float("inf"), dtype=tl.float32)
     running_sum = tl.zeros((BLOCK_T * GROUP,), dtype=tl.float32)
 
     for start in range(lo, hi, BLOCK_N):
@@ -79,12 +79,12 @@ def _paged_attention_kernel(
         k = tl.load(K_POOL + kv_rows[:, None] + lanes[None, :],
                     mask=in_range[:, None], other=0.0)
         logits = tl.dot(q, tl.trans(k)) * scale_log2
-        logits = tl.where(keep, logits, NEG_INF)
+        logits = tl.where(keep, logits, neg_inf)
 
         new_max = tl.maximum(running_max, tl.max(logits, axis=1))
-        anchor = tl.where(new_max == NEG_INF, 0.0, new_max)
+        anchor = tl.where(new_max == neg_inf, 0.0, new_max)
         probs = tl.where(keep, tl.exp2(logits - anchor[:, None]), 0.0)
-        rescale = tl.where(running_max == NEG_INF, 0.0, tl.exp2(running_max - anchor))
+        rescale = tl.where(running_max == neg_inf, 0.0, tl.exp2(running_max - anchor))
         running_sum = running_sum * rescale + tl.sum(probs, axis=1)
         v = tl.load(V_POOL + kv_rows[:, None] + lanes[None, :],
                     mask=in_range[:, None], other=0.0)
