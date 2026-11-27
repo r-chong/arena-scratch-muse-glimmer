@@ -14,6 +14,7 @@ drafter was active with 15 speculative tokens; no suffix means engine-only.
 | `bench60-{1.15,4.5}-{off,spec}.json` | the four scored cells: low and high rate, speculation off and on, 60 s window, arrival seed 42 |
 | `bench60-*-repeat.json` | a second replay of the same cell, for run-to-run spread |
 | `bench60-4.5-{off,spec}-seed{7,11}.json` | the high rate under two further independent arrival seeds, prompt pool held at seed 42 |
+| `bench60-1.15-{off,spec}-seed7.json` | the low rate under a second arrival seed |
 | `grader-self-check.json` | the pinned grader's own suite plus this experiment's request-length gate policy, run locally |
 
 The four scored cells and their repeats are the numbers to read, as means of

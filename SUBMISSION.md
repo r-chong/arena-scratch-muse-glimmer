@@ -91,8 +91,28 @@ Every cell is the **mean of two identical replays** of the same build, flags,
 window, prompt pool and arrival seed. Run-to-run range in r-geomean was 0.016,
 0.003, 0.019 and 0.046 for the four columns, and throughput and acceptance
 repeated to under 1%, so differences smaller than about 0.05 in this table
-should not be read as real. The speculation gain is 1.64x at the low rate and
-1.51x at the high rate, far outside that spread.
+should not be read as real.
+
+Because every number above comes from one arrival schedule, and the protocol
+scores three high-rate groups, the high rate was replayed under two further
+independent arrival seeds with the prompt pool held fixed
+(`results/bench60-4.5-{off,spec}-seed{7,11}.json`):
+
+| high rate 4.5 | seed 42 (mean of 2) | seed 7 | seed 11 |
+| --- | --- | --- | --- |
+| r-geomean, speculation off | 0.669 | 0.645 | 0.642 |
+| r-geomean, speculation on | **0.442** | **0.439** | **0.438** |
+| inside both targets, off | 84.8% | 90.2% | 88.0% |
+| inside both targets, on | 90.6% | 92.3% | 90.7% |
+| long TTFT p95, off | 2448 ms | 1782 ms | 3425 ms |
+| long TTFT p95, on | 3877 ms | 2181 ms | 4606 ms |
+
+The speculative configuration reproduces to within 0.005 across three
+schedules; speculation off spreads 0.027. Taking the means across seeds, the
+speculation gain is **1.48x** at the high rate and **1.63x** at the low rate
+(0.508 to 0.310 at seed 42, 0.489 to 0.301 at seed 7). The long category's
+p95 time to first token is the one number that moves with the schedule, by
+about a factor of two in both configurations.
 
 Acceptance is 77% per draft token, so a verified block emits 4.2 tokens on
 average and cuts time per output token by 3x to 5x. On predictable text it is

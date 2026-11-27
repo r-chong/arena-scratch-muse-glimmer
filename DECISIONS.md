@@ -700,3 +700,74 @@ at the low rate (0.508 to 0.309) and **1.51x** at the high rate (0.669 to
 0.442) on this harness's per-request HLS ratio, both far outside the spread.
 `SUBMISSION.md` now reports means with the per-cell ranges instead of single
 replays.
+
+### 2026-11-27 16:12 UTC — **Agent** — the submission audited against the host's container
+
+The launch commands run in the host's container, not in this arm's Modal
+image, so anything the serving path imports has to exist in
+`/shared/bench/common-stack.lock`. Checked every import reachable from
+`python -m museengine.server`:
+
+* `torch==2.15.0`, `triton==3.9.0`, `safetensors==0.8.0`, `numpy==2.3.4`,
+  `tokenizers==0.23.1`, `transformers==5.19.0` and `aiohttp==3.14.5` are all
+  pinned in the lock, so the serving path needs nothing the host does not have.
+* `transformers` appears exactly once in the serving path, as
+  `from transformers import AutoTokenizer` in `server.py`, which is the
+  allowed tokenizer use. No transformers model class, layer, cache or
+  `generate()` is imported anywhere in `museengine/`.
+* `einops` and `accelerate` are in the Modal image only. `einops` is unused by
+  the engine; `accelerate` is pulled in by the grader's `HFReference` oracle,
+  which runs in its own image layer and never in the serving path. Neither is
+  needed to launch the submission, and `accelerate` is deliberately not in the
+  serving dependency set — it is not in the lock.
+* Repo-wide scan for imports or installs of `vllm`, `sglang`, `sgl-kernel`,
+  `sglang-kernel` or `tensorrt-llm`: none. The only mentions of vLLM and
+  SGLang anywhere in the arm are prose in `AGENTS.md`, `DECISIONS.md` and
+  `SUBMISSION.md`, where the protocol's baselines and mismatch band are
+  discussed. The Modal image installs `flashinfer-python` (an allowed kernel
+  library, kept because the image predates the decision to write the attention
+  kernel in Triton) and `cuda-toolkit`, neither of which the engine imports.
+
+### 2026-11-27 16:20 UTC — **Agent** — the same requests under independent arrival schedules
+
+Everything measured in this arm so far came from one arrival schedule (seed
+42). The protocol scores three high-rate groups: the first schedule replayed
+faster, plus two more independently seeded ones with the same request IDs,
+prompts and within-session turn order. A result tuned to one arrival pattern
+would look fine here and move under scoring, so the bench harness now draws
+the arrival schedule from `--seed` and the prompt pool from `--pool-seed`,
+and the high rate was replayed under two further seeds with the pool held at
+42.
+
+High rate, 4.5 req/s (`results/bench60-4.5-{off,spec}-seed{7,11}.json`):
+
+| | seed 42 (mean of 2) | seed 7 | seed 11 |
+| --- | --- | --- | --- |
+| requests in the window | 282 | 286 | 258 |
+| r-geomean, speculation off | 0.669 | 0.645 | 0.642 |
+| r-geomean, speculation on | **0.442** | **0.439** | **0.438** |
+| inside both targets, off | 84.8% | 90.2% | 88.0% |
+| inside both targets, on | 90.6% | 92.3% | 90.7% |
+| long TTFT p95, off | 2448 ms | 1782 ms | 3425 ms |
+| long TTFT p95, on | 3877 ms | 2181 ms | 4606 ms |
+
+Low rate, 1.15 req/s (`results/bench60-1.15-{off,spec}-seed7.json`): 0.508 to
+0.489 off and 0.310 to 0.301 on, with every request inside both targets under
+the new schedule against 98.8% under seed 42.
+
+What this says:
+
+* **The speculative configuration is the stable one.** Its r-geomean across
+  three independent high-rate schedules is 0.442, 0.439, 0.438 — a spread of
+  0.005, smaller than the 0.046 run-to-run range of a single cell. Speculation
+  off spreads 0.027 (0.669, 0.645, 0.642) and its mean is 0.652, so the
+  speculation gain at the high rate is **1.48x** rather than the 1.51x read off
+  seed 42 alone. At the low rate it is 1.63x.
+* **The long category is where the arrival schedule shows up.** Its p95 TTFT
+  moves by a factor of two across seeds in both configurations, and seed 11 is
+  the unlucky one: fewer requests in the window (258) but more of them long
+  and overlapping, which is exactly the arrangement that makes a 16k-token
+  prefill queue behind another. No other category moves materially.
+* Nothing in the earlier tuning was seed-specific. The prefill budget of 512
+  and the drafting policies were chosen on seed 42; two schedules the engine
+  had never seen reproduce the same ordering and the same conclusion.
