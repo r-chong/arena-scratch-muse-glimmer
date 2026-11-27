@@ -117,7 +117,8 @@ def smoke(engine_args: list[str] | None = None, debug: bool = False):
 
 @app.function(gpu=GPU, volumes=VOLUMES, timeout=7200, memory=131072, cpu=16.0)
 def bench(engine_args: list[str] | None = None, workload: str = "mixed",
-          rate: float = 1.15, seconds: float = 60.0, seed: int = 42):
+          rate: float = 1.15, seconds: float = 60.0, seed: int = 42,
+          pool_seed: int | None = None):
     """Drive a synthetic arrival schedule and report HLS-style latencies."""
     import sys
 
@@ -125,7 +126,7 @@ def bench(engine_args: list[str] | None = None, workload: str = "mixed",
     from scripts.run_bench import run
 
     result = run(CHECKPOINT, engine_args or [], workload=workload, rate=rate,
-                 seconds=seconds, seed=seed)
+                 seconds=seconds, seed=seed, pool_seed=pool_seed)
     cache.commit()
     return result
 
@@ -249,7 +250,7 @@ def capture(engine_args: list[str] | None = None, count: int = 48, seed: int = 7
 def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
          seconds: float = 60.0, seed: int = 42, count: int = 48,
          out: str = "", workload: str = "mixed", records: str = "",
-         kv_gib: float = 0.0):
+         kv_gib: float = 0.0, pool_seed: int = 0):
     import json
     import pathlib
 
@@ -264,7 +265,8 @@ def main(action: str = "environment_report", args: str = "", rate: float = 1.15,
     elif action == "smoke":
         result = smoke.remote(engine_args)
     elif action == "bench":
-        result = bench.remote(engine_args, workload, rate, seconds, seed)
+        result = bench.remote(engine_args, workload, rate, seconds, seed,
+                              pool_seed or None)
     elif action == "inspect":
         result = inspect_drafter.remote(args)
     elif action == "launch":
