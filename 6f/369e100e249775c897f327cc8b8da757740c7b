@@ -1,0 +1,23 @@
+DECISIONS.md
+  s_500d3730059ccf::t_f1f0e823433531 678-702
+SUBMISSION.md
+  s_500d3730059ccf::t_d29ece943bc8c5 81-95
+results/bench60-4.5-off-repeat.json
+  s_500d3730059ccf::t_1a6bf327efc1e6 1-122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6f369e100e249775c897f327cc8b8da757740c7b",
+  "prompts": {},
+  "sessions": {
+    "s_500d3730059ccf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_500d3730059ccf",
+        "model": "unknown"
+      },
+      "human_author": "r-chong <dev.reese.chong@gmail.com>"
+    }
+  }
+}
