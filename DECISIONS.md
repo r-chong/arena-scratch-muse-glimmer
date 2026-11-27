@@ -9,7 +9,16 @@ reversible execution choices. Newest entries go at the bottom.
 | --- | --- | --- | --- |
 | Arm created | 2026-11-27 06:04 | f1a0436 | repo init |
 | First correct output | 2026-11-27 07:02 | 0f1c0f2 | `results/smoke-development.json` |
-| Benchmark-ready server | | | |
+| Benchmark-ready server (configuration A) | 2026-11-27 07:46 | d6eb3b9 | `results/reference-verification.json` + `results/bench-low-1.15.json` |
+| Benchmark-ready server (configuration B) | 2026-11-27 09:23 | 6a07f78 | `results/reference-verification-spec.json` + `results/bench60-4.5-spec.json` |
+| Submission re-validated on the frozen commit | 2026-11-27 16:06 | 47204a8 | `results/launch-check.json` |
+
+Time to first correct output: **51 minutes** of arm clock. Time to a
+benchmark-ready engine-only server that passes the token gate: **1 h 35 min**.
+Time to a benchmark-ready speculative server: **3 h 12 min**. Lines written:
+2813 in the engine (`museengine/`), 1333 in the measurement harness
+(`scripts/`), 577 in the Modal harness (`infra/`), and about 1000 lines of
+`DECISIONS.md`, `SUBMISSION.md` and `README.md`.
 
 ## Run accounting
 
@@ -32,10 +41,24 @@ environment `muse-glimmer-scratch` on `H100:1`.
 | `launch` | both committed commands as subprocesses | ~3 | |
 | `draftcheck` x2 | drafter against the reference assistant | ~11 | first attempt sent the wrong field |
 
-Session total this run: about **90 H100 minutes (1.5 h)**, roughly **7 USD** at
-Modal's H100 rate, on top of the earlier session's ~100 minutes. Arm spend is
-well inside the 90 USD budget; wall clock is the binding constraint, with the
-session deadline at 12:43 UTC.
+Session total for that run: about **90 H100 minutes (1.5 h)**, roughly **7 USD**
+at Modal's H100 rate, on top of the first session's ~100 minutes.
+
+Third session start 2026-11-27 16:01 UTC, `ARENA_DEADLINE_UTC`
+2026-11-27 19:11 UTC. No engine changes were planned or made in it: the three
+optimization rounds the budget allows were spent in the first two sessions
+(prefill ordering and CUDA graphs; the prefill budget sweep; speculation and
+its scheduling policies), so this session only validates and documents the
+frozen build.
+
+| Modal run | Purpose | GPU minutes (approx) | Notes |
+| --- | --- | --- | --- |
+| `launch` | both committed commands re-run on the frozen commit | ~4 | `results/launch-check.json` |
+| `bench` x4 (off, spec) | high rate under two independent arrival seeds | ~16 | `results/bench60-4.5-*-seed{7,11}.json` |
+
+Session total: about **20 H100 minutes**, roughly **1.60 USD**. Arm total is
+about **210 H100 minutes (3.5 h)** and **17 USD** of the 90 USD budget, so
+spend was never the binding constraint; wall clock was.
 
 ## Log
 
@@ -621,3 +644,34 @@ round, by about an order of magnitude in the per-request geomean.
 
 Hence: draft freely, and accept the long-prompt TTFT cost. Recorded so the
 choice is not mistaken for an oversight.
+
+### 2026-11-27 16:06 UTC — **Agent** — the frozen build re-validated, and the grader's own checks
+
+Third session. The brief's work was finished in the second session and the
+three optimization rounds the budget allows were spent, so this session makes
+no engine changes; it closes the gaps between "measured" and "measured on the
+commit that will be graded", and finishes the protocol's reporting items.
+
+Two things were worth re-running rather than assuming:
+
+* **The committed launch commands, on the frozen commit.** The last code
+  change in the previous session (566f3f6) removed a dead `Sequence` field
+  *after* the last end-to-end run, so the submitted build had never been
+  started. Re-ran `--action launch`, which spawns
+  `python -m museengine.server` as a subprocess for each committed command and
+  replays the development fixture through the pinned grader's client. Both
+  configurations pass every check — token IDs, text, `finish_reason` and usage
+  all exact — configuration B's counters show 14 of 14 drafted tokens accepted
+  on the fixture, and `--prefix-cache on` is still refused with its message.
+  Ready to serve in 44.1 s (A) and 23.0 s (B, warm page cache).
+  `results/launch-check.json` now describes the frozen commit.
+* **The grader policy stack itself.** `arena check-grader` is a host command
+  and the `arena` CLI is not in the arm container, so the arm-side equivalent
+  is `python /shared/bench/muse_score.py self-check`, which runs the pinned
+  grader's own suite plus the experiment's request-length gate policy.
+  All 16 checks pass: reference outputs in serial and under concurrency, wrong
+  outputs, fabricated usage, truncated streams, a known score, the 50-token
+  boundary, and the speculation cases including "a mismatched drafter hash is
+  rejected". `results/grader-self-check.json`. This checks the grader, not
+  this engine — but it means the numbers this arm reports and the ones the
+  host computes come from a stack that behaves as documented.

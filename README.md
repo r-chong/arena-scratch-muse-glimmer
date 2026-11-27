@@ -63,6 +63,11 @@ modal run infra/muse_modal.py --action verify --count 48 --out results/verify.js
 modal run infra/muse_modal.py --action bench --rate 1.15 --seconds 60 \
     --out results/bench-low.json
 
+# The same requests under an independently seeded arrival schedule
+# (--seed draws the arrivals, --pool-seed draws the prompts).
+modal run infra/muse_modal.py --action bench --rate 4.5 --seconds 60 \
+    --seed 7 --pool-seed 42 --out results/bench-high-seed7.json
+
 # Maximum-length prompts, 3000-token generations, KV exhaustion, preemption.
 modal run infra/muse_modal.py --action stress --out results/stress.json
 
@@ -72,3 +77,9 @@ modal run infra/muse_modal.py --action launch --out results/launch-check.json
 
 Add `--args "--spec"` to any of these to run the same check with the pinned
 DFlash drafter and 15 speculative tokens.
+
+The grader stack this arm reports against can be checked without a GPU:
+
+```
+cd /tmp && python3 /shared/bench/muse_score.py self-check
+```
