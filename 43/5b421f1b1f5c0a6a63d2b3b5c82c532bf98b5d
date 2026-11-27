@@ -1,0 +1,23 @@
+infra/muse_modal.py
+  s_5efff0ac7aa14c::t_0dec74ba97322d 120-121,129,253,268-269
+results/README.md
+  s_5efff0ac7aa14c::t_b2117bfe14a7d3 16-17,19-21
+scripts/run_bench.py
+  s_5efff0ac7aa14c::t_f0395fb2d36167 37-44,47-48,85,102,141,149-150,178,183-210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "435b421f1b1f5c0a6a63d2b3b5c82c532bf98b5d",
+  "prompts": {},
+  "sessions": {
+    "s_5efff0ac7aa14c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_5efff0ac7aa14c",
+        "model": "unknown"
+      },
+      "human_author": "r-chong <dev.reese.chong@gmail.com>"
+    }
+  }
+}
