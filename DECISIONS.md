@@ -22,6 +22,20 @@ environment `muse-glimmer-scratch` on `H100:1`.
 | `muse-download` | stage checkpoint + drafter into volume `muse-weights` | 0 (CPU) | 60.25 GiB staged |
 | `muse-volcheck` | verify staged files | 0 (CPU) | |
 | `environment_report` | confirm pinned stack on H100 | ~4 | image build + import check |
+| earlier session total | smoke, bench sweep, profile, verify, stress | ~100 | entries up to 08:10 UTC |
+| `inspect_drafter` x5 | drafter layout + reference contract | 0 (CPU) | config, tensor map, reference sources |
+| `smoke` (spec) | first speculative output | ~2 | exact fixture match |
+| `bench` x7 (spec) | both rates, policy variants, one repeat | ~20 | includes the matched 60 s set |
+| `bench` x2 (off) | matched 60 s baselines | ~6 | replaces the 45 s pair |
+| `verify` (spec) | teacher-forced gate with speculation | ~37 | dominated by the HF reference |
+| `stress` x4 (spec) | long/large/small-cache paths | ~10 | one crashed, see the bug below |
+| `launch` | both committed commands as subprocesses | ~3 | |
+| `draftcheck` x2 | drafter against the reference assistant | ~11 | first attempt sent the wrong field |
+
+Session total this run: about **90 H100 minutes (1.5 h)**, roughly **7 USD** at
+Modal's H100 rate, on top of the earlier session's ~100 minutes. Arm spend is
+well inside the 90 USD budget; wall clock is the binding constraint, with the
+session deadline at 12:43 UTC.
 
 ## Log
 
@@ -482,3 +496,55 @@ headroom the fraction path reserves.
 It is not reachable in either scored configuration — the pools there hold
 11433 and 3264 pages against 96 seats — but it is exactly the failure that
 turns a tight-memory replay into a server that never starts.
+
+### 2026-11-27 12:05 UTC — **Agent** — the drafter checked against the reference assistant
+
+The token gate cannot see a wrong drafter. Drafted tokens never reach the
+output — acceptance keeps the target's own token either way — so a subtly wrong
+drafter costs acceptance rate and nothing else, and every correctness check in
+this arm would still pass. `--action draftcheck` closes that hole: it records
+the drafter's actual proposals through the real serving path, then replays the
+pinned `MuseGlimmerAssistantModel` on the same prefixes in a second job and
+compares token for token. `results/draft-reference.json`, 24 blocks from 6
+development prompts:
+
+* **96.2% of drafted tokens identical** (333 of 346)
+* **13 of 24 blocks identical in all 15 slots**
+* mean first divergence at slot **11.7 of 15**
+* every request's **first** block, the one straight off the prefill, is
+  identical in all 15 slots — including `dev-long-0`, whose 5548-token prompt
+  exercises the window truncation, where this engine keeps only the last 2048
+  context positions and the reference keeps all 5548 and masks the rest
+
+The residual 3.8% is late-slot BF16 disagreement on near-ties, which is what
+the two arithmetics should differ by: this engine ingests context incrementally
+through a windowed cache, the reference projects the whole prefix in one pass.
+Divergences cluster at the end of blocks, never at the start, which is the
+signature of accumulated rounding rather than a wrong contract.
+
+This is what makes the layer choice, the bypassed embedding norm, the
+bidirectional window, the encoder, the slab layout, RoPE and QK-norm all
+verified rather than merely plausible.
+
+### 2026-11-27 12:10 UTC — **Agent** — what is not covered
+
+One path is reachable in the engine-only configuration but not, on this
+hardware and these tests, with speculation on: **preempt-and-recompute while a
+sequence holds a drafter slot**. Speculation makes requests finish so much
+faster that admission control holds residency at 10 sequences and never
+over-commits, so the smallest cache the pool planner will build
+(`--kv-gib 2.0`, 1008 full and 504 sliding pages) still preempts zero times,
+where the engine-only build preempted four times at the same page counts.
+`results/stress-spec-kv2.json`.
+
+The preemption code itself is the code that run exercised; what is new for
+speculation is releasing the drafter slot, discarding unverified drafts, and
+rebuilding the drafter's context during the replay prefill — and that last part
+runs on every request. The safety net for the rest is explicit rather than
+assumed: `_draft_candidates` checks that the drafter's context ends exactly
+where the next block begins, and if it ever does not, the sequence decodes one
+token the ordinary way and catches up, counted as `desync` in `/metrics`. That
+counter was zero in every run, including all four stress configurations.
+
+So the residual risk is a slower path, not a wrong one. Recorded rather than
+claimed as tested.

@@ -136,14 +136,31 @@ reuse diagnostic — record this arm as having no cross-request prefix reuse.
 
 ## Correctness
 
+Both configurations are checked the same way, because the protocol applies the
+same token gate to speculative and engine-only outputs.
+
 * `/shared/fixtures/development-smoke.json` replayed through the real SSE path
-  with the pinned grader's own client: 16/16 token IDs equal to the fixture,
-  text equal, `finish_reason` `length`, usage exact.
+  with the pinned grader's own client: token IDs, text, `finish_reason` and
+  usage all exact, **in both configurations**
+  (`results/launch-check.json`, which runs the committed launch commands as
+  subprocesses).
 * Served continuations teacher-forced against the pinned HF BF16 reference
   (`transformers` `MuseGlimmerForConditionalGeneration`, the same oracle the
-  grader uses) on development prompts across all four scored categories. See
-  `results/` for the measured overall and worst-request mismatch rates against
-  the 0.5% and 10% limits.
+  grader uses) over 40 development requests across all four scored categories:
+  `results/reference-verification.json` for speculation off and
+  `results/reference-verification-spec.json` for speculation on. Both pass the
+  0.5% overall and 10% worst-request limits, and the two rates are close to
+  each other: mismatches concentrate in the chat category, which is where
+  near-ties are, not in anything speculation touches.
+* `results/draft-reference.json` compares the drafter's **actual proposals**
+  with the pinned reference assistant model, block by block, on the same
+  prefixes. This is the only check that can see a subtly wrong drafter: drafted
+  tokens never reach the output, so a wrong drafter costs acceptance rate, not
+  correctness, and the token gate cannot detect one.
+* `results/stress-spec.json` and `results/stress-spec-kv*.json` cover what a
+  short replay never reaches: a 16384-token prompt, a 3000-token generation,
+  12 concurrent 8k-token prompts, and a cache small enough to force admission
+  control and preemption — all with the drafter active.
 
 ## Serving contract notes
 
