@@ -1,0 +1,25 @@
+DECISIONS.md
+  s_f10c6f9b7ebc98::t_2ae0cfbd9db5fc 12-21,44-61,647-677
+README.md
+  s_f10c6f9b7ebc98::t_89ba8cdc411a5a 66-70,80-85
+results/grader-self-check.json
+  s_f10c6f9b7ebc98::t_e0303b86973d4e 1
+results/launch-check.json
+  s_f10c6f9b7ebc98::t_887231e80f195f 15,17,25,31,40-42,44-52,75,83,89,108-112,114-126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8d8615fc0285e31685573d115964c7b8fb4329fe",
+  "prompts": {},
+  "sessions": {
+    "s_f10c6f9b7ebc98": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_f10c6f9b7ebc98",
+        "model": "unknown"
+      },
+      "human_author": "r-chong <dev.reese.chong@gmail.com>"
+    }
+  }
+}
